@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>nanum</title>
+    <style nonce="__NONCE__">
+      :root {
+        color-scheme: light dark;
+        --line: light-dark(#8a8a8a, #757575);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        max-width: 26rem;
+        margin: 0 auto;
+        padding: 12vh 1.25rem 2rem;
+        font:
+          1rem/1.5 system-ui,
+          sans-serif;
+        background: light-dark(#fff, #181818);
+        color: light-dark(#1a1a1a, #eee);
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.5rem;
+      }
+      p {
+        margin: 0;
+      }
+      .muted {
+        color: light-dark(#5c5c5c, #a6a6a6);
+      }
+      form,
+      section {
+        display: grid;
+        gap: 1rem;
+        margin-top: 2rem;
+      }
+      label {
+        display: grid;
+        gap: 0.25rem;
+      }
+      input,
+      button {
+        width: 100%;
+        min-height: 2.75rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid var(--line);
+        border-radius: 0.375rem;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+      button {
+        border-color: transparent;
+        background: light-dark(#1a1a1a, #eee);
+        color: light-dark(#fff, #181818);
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      button.secondary {
+        border-color: var(--line);
+        background: transparent;
+        color: inherit;
+      }
+      progress {
+        width: 100%;
+      }
+      #link {
+        font-size: 1.25rem;
+        overflow-wrap: anywhere;
+        color: inherit;
+      }
+      #error {
+        color: light-dark(#b3261e, #ff9b91);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>nanum</h1>
+      <p class="muted">Share a file for 24 hours. Up to 100 MB.</p>
+
+      <!-- method=post keeps the token out of the URL if the script fails to run. -->
+      <form id="form" method="post">
+        <label>
+          File
+          <input id="file" type="file" required />
+        </label>
+        <!-- Password managers need a username to save the token under. -->
+        <input name="username" autocomplete="username" value="nanum" readonly hidden />
+        <label>
+          Upload token
+          <input
+            id="token"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+        <button id="submit">Upload</button>
+        <progress id="progress" max="1" value="0" aria-label="Upload progress" hidden></progress>
+        <p id="error" role="alert"></p>
+      </form>
+
+      <section id="result" hidden>
+        <p id="name" class="muted"></p>
+        <a id="link"></a>
+        <button id="copy" type="button">Copy link</button>
+        <button id="again" type="button" class="secondary">Upload another</button>
+      </section>
+    </main>
+
+    <noscript>Uploading from this page needs JavaScript.</noscript>
+
+    <script nonce="__NONCE__">
+      const MAX_FILE_SIZE = 100_000_000;
+      const $ = (id) => document.getElementById(id);
+
+      function put(file, token) {
+        return new Promise((resolve, reject) => {
+          // fetch() cannot report upload progress.
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", `/${encodeURIComponent(file.name)}`);
+          xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) $("progress").value = e.loaded / e.total;
+          };
+          xhr.onload = () => {
+            const body = xhr.responseText.trim();
+            if (xhr.status === 201) resolve(body);
+            else reject(new Error(body || `Upload failed (${xhr.status})`));
+          };
+          xhr.onerror = () => reject(new Error("Upload failed. Check your connection."));
+          xhr.send(file);
+        });
+      }
+
+      async function savePassword(token) {
+        // Chromium only. Other password managers detect the submitted form.
+        if (!("PasswordCredential" in window)) return;
+        try {
+          await navigator.credentials.store(
+            new PasswordCredential({ id: "nanum", password: token }),
+          );
+        } catch {
+          // Saving is optional.
+        }
+      }
+
+      $("form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const file = $("file").files[0];
+        const token = $("token").value.trim();
+        $("error").textContent = "";
+        if (file.size > MAX_FILE_SIZE) {
+          $("error").textContent = "File is larger than 100 MB";
+          return;
+        }
+
+        $("submit").disabled = true;
+        $("progress").value = 0;
+        $("progress").hidden = false;
+        try {
+          const link = await put(file, token);
+          $("name").textContent = file.name;
+          $("link").href = link;
+          $("link").textContent = link.replace(/^https?:\/\//, "");
+          $("copy").textContent = "Copy link";
+          $("form").hidden = true;
+          $("result").hidden = false;
+          $("copy").focus();
+          void savePassword(token);
+        } catch (error) {
+          $("error").textContent = error.message;
+        } finally {
+          $("submit").disabled = false;
+          $("progress").hidden = true;
+        }
+      });
+
+      $("copy").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText($("link").href);
+          $("copy").textContent = "Copied";
+        } catch {
+          getSelection().selectAllChildren($("link"));
+          $("copy").textContent = "Press Ctrl/Cmd+C to copy";
+        }
+      });
+
+      $("again").addEventListener("click", () => {
+        $("file").value = "";
+        $("result").hidden = true;
+        $("form").hidden = false;
+        $("file").focus();
+      });
+    </script>
+  </body>
+</html>
