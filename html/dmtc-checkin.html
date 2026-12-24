@@ -7,8 +7,12 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: #f2f3f5; color: #18233c; font-family: system-ui, sans-serif; }
   main { width: min(96vw, 1600px); margin: 1rem auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
-  .toolbar { display: flex; justify-content: space-between; gap: .4rem; margin-bottom: .4rem; font-size: .85rem; }
-  .toolbar :is(button, select) { border: 1px solid #aeb5bd; border-radius: .4rem; background: white; padding: .35rem .65rem; cursor: pointer; white-space: nowrap; }
+  .toolbar { display: flex; gap: .4rem; margin-bottom: .4rem; font-size: .85rem; }
+  .level { margin-right: auto; }
+  :is(.toolbar, .dialog-actions) :is(button, select) { margin-block: 0; border: 1px solid #aeb5bd; border-radius: .4rem; background: white; color: inherit; font: inherit; line-height: 1.4; padding: .35rem .65rem; cursor: pointer; white-space: nowrap; }
+  :is(.toolbar, .dialog-actions) :is(button, select):hover { background-color: #f2f3f5; }
+  :is(.toolbar, .dialog-actions) :is(button, select):focus-visible { outline: 2px solid #087fe5; outline-offset: 2px; }
+  .toolbar select { -webkit-appearance: none; appearance: none; padding-right: 1.75rem; background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2318233c' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E") no-repeat right .6rem center / .75rem; }
   .board { position: relative; aspect-ratio: 956 / 1136; background: white; container-type: inline-size; }
   .board::before { content: ""; position: absolute; inset: 1.85% 2.6%; border: .95cqw solid #e8bd25; pointer-events: none; }
   @media (max-width: 1050px) { main { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -25,9 +29,10 @@
   .circle[data-stamped][aria-pressed="true"] { color: transparent; background: white; }
   .circle svg { display: block; width: 100%; height: 100%; }
   .circle[data-number] { font: bold 3.3cqw system-ui, sans-serif; color: #087fe5; }
-  dialog { border: 1px solid #aeb5bd; border-radius: .6rem; }
+  dialog { border: 1px solid #aeb5bd; border-radius: .6rem; color: inherit; font-size: .9rem; }
+  dialog p { margin: 0; }
   dialog input { width: 7rem; margin: 0 .5rem; border-bottom: 1px solid; }
-  .dialog-actions { display: flex; gap: .4rem; margin-top: 1rem; }
+  .dialog-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: 1rem; }
   @page { margin: 8mm; }
   @media print {
     body { background: white; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
@@ -44,7 +49,8 @@
         <option value="member">순원</option>
         <option value="leader">순장</option>
       </select>
-      <button type="button">보드 저장 (PNG)</button>
+      <button type="button" class="reset">초기화</button>
+      <button type="button" class="save">보드 저장 (PNG)</button>
     </div>
     <div class="board">
       <div class="header">
@@ -63,6 +69,15 @@
       <button value="fill" formnovalidate>채우기</button>
       <button value="clear" formnovalidate>지우기</button>
       <button value="cancel" formnovalidate>취소</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="reset-confirm" aria-labelledby="reset-message">
+  <form method="dialog">
+    <p id="reset-message">이 보드의 모든 내용을 지울까요? 되돌릴 수 없습니다.</p>
+    <div class="dialog-actions">
+      <button value="cancel" autofocus>취소</button>
+      <button value="reset">초기화</button>
     </div>
   </form>
 </dialog>
@@ -97,6 +112,12 @@
     applyNumberEdit(action === 'fill' ? true : action === 'number' ? numberInput.value : false);
   });
 
+  const resetDialog = document.querySelector('#reset-confirm');
+  let applyReset;
+  resetDialog.addEventListener('close', () => {
+    if (resetDialog.returnValue === 'reset') applyReset();
+  });
+
   const template = document.querySelector('#board-template');
   const main = document.querySelector('main');
   for (let boardNumber = 1; boardNumber <= 6; boardNumber++) {
@@ -121,6 +142,7 @@
     curriculum.value = saved.curriculum ?? '';
     level.value = saved.level === 'leader' ? 'leader' : 'member';
     const circles = [];
+    const markSetters = [];
     const completionStickers = [];
 
     function persist() {
@@ -172,6 +194,7 @@
           }
           setMark(saved.marks?.[markIndex]);
           circles.push(circle);
+          markSetters.push(setMark);
           circle.addEventListener('click', () => {
             if (label === '전도') {
               applyNumberEdit = mark => {
@@ -215,6 +238,15 @@
           sticker.style.top = target.style.top;
         }
       }
+    }
+
+    function resetBoard() {
+      name.value = '';
+      curriculum.value = '';
+      level.value = 'member';
+      for (const setMark of markSetters) setMark(false);
+      updateStickers();
+      persist();
     }
 
     function saveBoard() {
@@ -307,7 +339,12 @@
       updateStickers();
       persist();
     });
-    section.querySelector('.toolbar button').addEventListener('click', saveBoard);
+    section.querySelector('.reset').addEventListener('click', () => {
+      applyReset = resetBoard;
+      resetDialog.returnValue = 'cancel';
+      resetDialog.showModal();
+    });
+    section.querySelector('.save').addEventListener('click', saveBoard);
   }
 </script>
 </html>
