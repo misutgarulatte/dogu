@@ -27,6 +27,8 @@
   progress { width: 100%; }
   #status { overflow-wrap: anywhere; }
   #status.error { color: light-dark(#b3261e, #ff9a92); }
+  #preview { display: grid; gap: .75rem; }
+  #preview canvas { display: block; width: 100%; background: white; border: 1px solid light-dark(#d3d8e0, #3a414d); border-radius: .25rem; }
   [hidden] { display: none !important; }
 </style>
 <main>
@@ -48,6 +50,7 @@
     <a class="button primary" id="download">Download PDF</a>
     <button id="share" hidden>Share</button>
   </div>
+  <div id="preview" hidden></div>
   <details>
     <summary>Fonts</summary>
     <p class="muted">Text wraps exactly as designed only with the file's own fonts. Add .ttf, .otf or .ttc files (such as malgun.ttf) and they stay in this browser.</p>
@@ -268,9 +271,74 @@
     file = next;
     $('file-name').textContent = file.name;
     $('result').hidden = true;
+    clearPreview();
     $('convert').disabled = false;
     $('substitutes').hidden = true;
     status('');
+  }
+
+  // ---- Preview ----
+
+  // Phones often cannot show a PDF inside a page, so draw the pages with PDF.js.
+  const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+  let pdfjs, preview;
+  async function loadPdfjs() {
+    const [module, source] = await Promise.all([import(PDFJS + 'pdf.min.mjs'), fetch(PDFJS + 'pdf.worker.min.mjs').then(response => {
+      if (!response.ok) throw new Error(`Download failed (${response.status}): ${response.url}`);
+      return response.blob();
+    })]);
+    // Browsers only start workers from the page's own origin.
+    module.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    return module;
+  }
+  function clearPreview() {
+    preview?.observer?.disconnect();
+    preview?.task?.destroy();
+    preview = null;
+    $('preview').replaceChildren();
+    $('preview').hidden = true;
+  }
+  async function showPreview(pdf) {
+    clearPreview();
+    const current = preview = {};
+    try {
+      pdfjs ??= loadPdfjs().catch(error => { pdfjs = null; throw error; });
+      const { getDocument } = await pdfjs;
+      const data = await pdf.arrayBuffer();
+      if (preview !== current) return;
+      current.task = getDocument({ data });
+      const pages = await current.task.promise;
+      const { width, height } = (await pages.getPage(1)).getViewport({ scale: 1 });
+      if (preview !== current) return;
+      const draw = async canvas => {
+        const page = await pages.getPage(Number(canvas.dataset.page));
+        const scale = canvas.clientWidth * Math.min(devicePixelRatio, 2) / page.getViewport({ scale: 1 }).width;
+        const viewport = page.getViewport({ scale });
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        canvas.style.aspectRatio = '';
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      };
+      // Long files would use too much memory, so draw pages only when they are about to be seen.
+      current.observer = new IntersectionObserver(entries => {
+        for (const { isIntersecting, target } of entries) if (isIntersecting) {
+          current.observer.unobserve(target);
+          draw(target).catch(error => { if (preview === current) console.error(error); });
+        }
+      }, { rootMargin: '600px' });
+      $('preview').hidden = false;
+      for (let number = 1; number <= pages.numPages; number++) {
+        const canvas = document.createElement('canvas');
+        canvas.dataset.page = number;
+        canvas.style.aspectRatio = `${width} / ${height}`;
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', `Page ${number} of ${pages.numPages}`);
+        $('preview').append(canvas);
+        current.observer.observe(canvas);
+      }
+    } catch (error) {
+      if (preview === current) { console.error('No preview:', error); clearPreview(); } // The PDF itself is fine.
+    }
   }
 
   function startWorker() {
@@ -295,6 +363,7 @@
         window.lastRun = data;
         status(`Done in ${((data.startup + data.conversion) / 1000).toFixed(1)} s (${Math.ceil(pdfFile.size / 1024)} KB).`);
         finish();
+        showPreview(pdfFile);
       }
     };
     return next;
@@ -1001,6 +1070,7 @@
     busy = true;
     $('convert').disabled = true;
     $('result').hidden = true;
+    clearPreview();
     $('progress').hidden = false;
     $('progress').removeAttribute('value');
     status('Preparing…');
