@@ -19,5 +19,6 @@ This repo is a flat collection of small, independent tools.
 - List each tool in its directory's README, such as `python/README.md`. Give
   each single-file tool a `## filename` heading with a usage example, and link
   each service to its own README.
+- Follow [DESIGN.md](DESIGN.md) for anything with a UI. Copy its styles into the tool.
 - Keep secrets in environment variables or an ignored `.env` file.
 - Commit each tool separately, so `git log -- <file>` is that tool's history.
