@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-title" content="Chat to Calendar">
+<title>Chat to Calendar</title>
+<style>
+  /* Sizes and colours follow the Calendar and Reminders sheets in iOS 27. */
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2f2f7, #000); --card: light-dark(#fff, #1c1c1e);
+    --label: light-dark(#000, #fff); --label2: light-dark(#6c6c70, #98989f); --label3: light-dark(#8a8a8e, #8d8d93);
+    --separator: light-dark(#e6e6e7, #3d3d40); --fill: light-dark(#e9e9eb, #444448);
+    --blue: light-dark(#0088ff, #0091ff); --red: light-dark(#ff383c, #ff4245); --green: light-dark(#34c759, #30d158);
+    --orange: light-dark(#b25000, #ff9230); --off: light-dark(#c5c5c7, #39393d);
+    --tint: var(--blue);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  html, body { background: var(--bg); }
+  html:has(dialog[open]) { overflow: hidden; }
+  body, input, textarea, button { font: 17px/22px -apple-system, system-ui, sans-serif; color: var(--label); }
+  body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+  input, textarea, button { border: 0; padding: 0; background: none; border-radius: 0; outline: none; }
+  input, textarea { width: 100%; min-width: 0; }
+  textarea { display: block; resize: none; field-sizing: content; }
+  ::placeholder { color: var(--label3); opacity: 1; }
+  button, a, label, [type=radio], [type=checkbox] { cursor: pointer; }
+  a { color: var(--tint); text-decoration: none; }
+  svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  :is(button, a, .switch, .pill, .segments label):is(:focus-visible, :has(:focus-visible)) { outline: 3px solid var(--blue); outline-offset: 2px; }
+
+  main { max-width: 480px; margin: 0 auto; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  h1 { font-size: 34px; line-height: 41px; letter-spacing: -.4px; }
+  .circle { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: light-dark(#fffc, #2c2c2ecc); color: var(--label); box-shadow: 0 0 0 .5px light-dark(#0002, #fff3), 0 2px 10px #0000000d; }
+  .confirm { background: var(--tint); color: white; box-shadow: none; }
+  .confirm:not([href], button) { background: var(--fill); color: var(--label3); cursor: default; }
+
+  .card { background: var(--card); border-radius: 26px; overflow: hidden; }
+  .card ~ .card { margin-top: 12px; }
+  .row { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 52px; padding: 9px 16px; text-align: left; color: var(--label); }
+  .card > * + .row { background: linear-gradient(var(--separator) 0 0) 16px 0 / calc(100% - 32px) .5px no-repeat; }
+  .row > :first-child { flex: 1; min-width: 0; }
+  button.row:active, a.row:active { background-color: var(--fill); }
+  .action { color: var(--tint); }
+  .delete { color: var(--red); justify-content: center; }
+  .delete > :first-child { flex: none; }
+  .note { padding: 8px 16px 0; font-size: 13px; line-height: 18px; color: var(--label2); }
+  .note:empty { padding: 0; }
+  .warn { color: var(--orange); }
+
+  #message { padding: 15px 16px; min-height: 112px; max-height: 40vh; }
+  #drafts { margin-top: 28px; }
+  #ask { display: block; width: 100%; height: 52px; margin-top: 12px; border-radius: 26px; background: var(--blue); color: white; font-weight: 600; }
+  #ask:disabled { opacity: .5; }
+  .draft { gap: 12px; min-height: 64px; }
+  .draft > :first-child { flex: none; }
+  .mark { width: 6px; align-self: stretch; border-radius: 3px; background: var(--red); }
+  .task .mark { width: 22px; height: 22px; align-self: center; margin-left: -4px; border: 1.5px solid var(--label3); border-radius: 50%; background: none; }
+  .text { flex: 1; min-width: 0; }
+  .text span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .text span + span { font-size: 15px; line-height: 20px; color: var(--label2); }
+  .text .warn { color: var(--orange) !important; }
+  .chevron { color: var(--label3); }
+  .sent .text span { color: var(--label2); }
+  .sent .chevron { color: var(--green); }
+
+  dialog { --bg: light-dark(#f2f2f7, #1c1c1e); --card: light-dark(#fff, #2c2c2e); --off: light-dark(#c5c5c7, #48484a);
+    position: fixed; inset: auto 0 0; width: 100%; max-width: 480px; height: calc(100dvh - max(12px, env(safe-area-inset-top))); max-height: none; margin: 0 auto; border: 0; border-radius: 38px 38px 0 0;
+    padding: 0 max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); background: var(--bg); color: var(--label); overscroll-behavior: contain; scroll-padding: 84px 0 16px; outline: none; transition: translate .35s cubic-bezier(.2, .8, .2, 1); }
+  dialog::backdrop { background: #0003; }
+  @starting-style { dialog[open] { translate: 0 100%; } }
+  @media (prefers-reduced-motion: reduce) { dialog { transition: none; } }
+  @media (min-width: 600px) { dialog { inset: 0; height: min(760px, 100dvh - 48px); margin: auto; border-radius: 38px; } }
+  dialog header { position: sticky; top: 0; z-index: 2; margin: 0 -16px; padding: 16px; background: linear-gradient(var(--bg) 75%, transparent); }
+  dialog header strong { font-weight: 600; }
+  #editor { --tint: var(--red); }
+  #editor.task { --tint: var(--blue); }
+
+  .segments { flex: 1; max-width: 258px; display: flex; height: 48px; padding: 4px; border-radius: 24px; background: light-dark(#f9f9fd, #2c2c2e); box-shadow: 0 0 0 .5px light-dark(#0002, #fff3); }
+  .segments label { flex: 1; display: grid; place-items: center; border-radius: 20px; font-size: 15px; font-weight: 500; }
+  .segments label:has(:checked) { background: light-dark(#e4e4ea, #48484a); }
+  .segments input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #title { min-height: 52px; padding: 12px 16px; font-size: 22px; line-height: 28px; font-weight: 600; text-overflow: ellipsis; }
+  textarea.row { min-height: 52px; padding: 15px 16px; }
+  .pill { position: relative; flex: none; display: grid; place-items: center; height: 34px; min-width: 60px; padding: 0 12px; border-radius: 17px; background: var(--fill); }
+  .pill input { position: absolute; inset: -5px 0; width: 100%; height: 44px; opacity: 0; cursor: pointer; }
+  .pill.empty { color: var(--tint); }
+  .pill.wrong { color: var(--red); text-decoration: line-through; }
+  .switch { position: relative; flex: none; width: 63px; height: 28px; border-radius: 14px; background: var(--off); transition: background .2s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 38px; height: 24px; border-radius: 12px; background: white; transition: translate .2s; }
+  .switch:has(:checked) { background: var(--green); }
+  .switch:has(:checked)::after { translate: 21px; }
+  .switch input { position: absolute; inset: -8px 0; width: 100%; height: 44px; opacity: 0; }
+  #discard { position: absolute; z-index: 3; top: 72px; left: 16px; }
+  #discard::before { content: ""; position: fixed; inset: 0; }
+  #discard button { position: relative; height: 52px; padding: 0 20px; border-radius: 26px; background: light-dark(#fff, #48484a); color: var(--red); font-weight: 500; box-shadow: 0 8px 40px #0004; }
+</style>
+
+<svg hidden>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M5 13l5 6L19 5"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+</svg>
+
+<main>
+  <header>
+    <h1>New</h1>
+    <button class="circle" id="open-settings" aria-label="Settings"><svg width="24" height="24"><use href="#more"/></svg></button>
+  </header>
+  <div class="card" style="margin-top: 12px">
+    <textarea id="message" rows="4" placeholder="Message" aria-label="Message"></textarea>
+    <button class="row action" id="paste"><span>Paste</span></button>
+    <button class="row action" id="clear" hidden><span>Clear</span></button>
+  </div>
+  <button id="ask" hidden>Read with AI</button>
+  <p id="status" class="note" role="status"></p>
+  <div class="card" id="drafts"></div>
+</main>
+
+<dialog id="editor" aria-label="Draft" tabindex="-1">
+  <header>
+    <button class="circle" id="cancel" aria-label="Cancel"><svg width="22" height="22"><use href="#x"/></svg></button>
+    <div class="segments" role="radiogroup" aria-label="Type">
+      <label><input type="radio" name="kind" value="event">Event</label>
+      <label><input type="radio" name="kind" value="task">Reminder</label>
+    </div>
+    <a class="circle confirm" id="save" role="button" aria-label="Add"><svg width="24" height="24"><use href="#check"/></svg></a>
+    <div id="discard" hidden><button id="discard-changes">Discard Changes</button></div>
+  </header>
+  <div class="card"><input id="title" placeholder="Title" aria-label="Title" autocomplete="off" enterkeyhint="done"></div>
+  <div class="card">
+    <div class="row">
+      <span id="start-label">Starts</span>
+      <label class="pill"><span></span><input type="date" id="date" aria-label="Start date"></label>
+      <label class="pill timed"><span></span><input type="time" id="time" aria-label="Start time"></label>
+    </div>
+    <div class="row event-only">
+      <span>Ends</span>
+      <label class="pill"><span></span><input type="date" id="end-date" aria-label="End date"></label>
+      <label class="pill timed"><span></span><input type="time" id="end-time" aria-label="End time"></label>
+    </div>
+    <div class="row event-only">
+      <span>All-day</span>
+      <label class="switch"><input type="checkbox" role="switch" id="all-day" aria-label="All-day"></label>
+    </div>
+  </div>
+  <p class="note warn" id="check-date" hidden></p>
+  <div class="card">
+    <input class="row" id="place" placeholder="Location" aria-label="Location" autocomplete="off">
+    <textarea class="row" id="notes" rows="3" placeholder="Notes" aria-label="Notes"></textarea>
+  </div>
+  <div class="card" style="margin-top: 28px"><button class="row delete" id="delete"><span>Delete</span></button></div>
+</dialog>
+
+<dialog id="settings" aria-label="Settings" tabindex="-1">
+  <header>
+    <button class="circle" id="settings-cancel" aria-label="Cancel"><svg width="22" height="22"><use href="#x"/></svg></button>
+    <strong>Settings</strong>
+    <button class="circle confirm" id="settings-save" aria-label="Done"><svg width="24" height="24"><use href="#check"/></svg></button>
+  </header>
+  <div class="card">
+    <input class="row" id="service-url" type="url" placeholder="Service URL" aria-label="Service URL" autocomplete="off" autocapitalize="off">
+    <input class="row" id="service-key" type="password" placeholder="Key" aria-label="Key" autocomplete="off">
+  </div>
+  <div class="card"><a class="row" href="https://github.com/misutgarulatte/dogu/blob/main/html/README.md#shortcut-setup" target="_blank" rel="noopener"><span>Set Up Shortcut</span><svg class="chevron" width="18" height="18"><use href="#right"/></svg></a></div>
+</dialog>
+
+<script>
+  const SHORTCUT = 'Chat to Calendar';
+  const STORE = 'chat-to-calendar';
+  const DAYS = '일월화수목금토';
+  const pad = n => String(n).padStart(2, '0');
+  const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+
+  // parser:start
+  const TASK = /까지|주세요|주실|부탁|제출|입금|정리|정해야|준비|챙겨|확인|작성|예약|신청|오래요|해야\s?(해|돼|함|할)/;
+  const EVENT = /회의|모임|행사|생일|면담|참석|출발|시작|만나|봬|봐요|점심|저녁\s?먹/;
+  const GAP = '\u0001';
+
+  // Turns a Korean chat message into draft events and tasks. Each date or time that is
+  // found is blanked out with GAP (same length), so later patterns cannot match it again.
+  function parse(message, now) {
+    const today = addDays(now, 0);
+    const monday = addDays(today, -((today.getDay() + 6) % 7));
+    const hits = [];
+    let rest = message.replace(/[~〜–—]/g, '-');
+
+    const take = (pattern, read) => {
+      rest = rest.replace(pattern, (...args) => {
+        const at = args.findLast(x => typeof x === 'number');
+        const found = read(...args);
+        if (!found) return args[0];
+        hits.push({ at, stop: at + args[0].length, ...found });
+        return GAP.repeat(args[0].length);
+      });
+    };
+    const day = (date, end) => ({ type: 'date', date, end });
+    // Without a year, a date well in the past means next year.
+    const monthDay = (m, d, year) => {
+      const date = new Date(year ?? today.getFullYear(), m - 1, d);
+      return year == null && date < addDays(today, -60) ? new Date(today.getFullYear() + 1, m - 1, d) : date;
+    };
+    const nextDayOfMonth = d => {
+      const date = new Date(today.getFullYear(), today.getMonth(), d);
+      return date < today ? new Date(today.getFullYear(), today.getMonth() + 1, d) : date;
+    };
+    const weekday = (name, week = '') => {
+      const date = addDays(monday, (DAYS.indexOf(name) + 6) % 7);
+      if (/다다|다담/.test(week)) return addDays(date, 14);
+      if (/다음|담/.test(week)) return addDays(date, 7);
+      return !week && date < today ? addDays(date, 7) : date;
+    };
+    const TO = '\\s*(?:-|부터|에서)\\s*';
+
+    take(new RegExp(`(\\d{1,2})(?:월\\s*|/)(\\d{1,2})일?${TO}(?:(\\d{1,2})(?:월\\s*|/))?(\\d{1,2})(?!\\d|시|:|/)일?`, 'g'), (m, a, b, c, d) =>
+      /에서/.test(m) && /옮|변경|바뀌|바꿔/.test(message) ? day(monthDay(+(c || a), +d)) : day(monthDay(+a, +b), monthDay(+(c || a), +d)));
+    take(new RegExp(`(\\d{1,2})일?${TO}(\\d{1,2})일`, 'g'), (m, a, b) => {
+      const start = nextDayOfMonth(+a);
+      return day(start, new Date(start.getFullYear(), start.getMonth(), +b));
+    });
+    take(/(?:(\d{4})[년.\/-]\s*)?(\d{1,2})(?:월\s*|\/)(\d{1,2})일?/g, (m, y, a, b) => +a >= 1 && +a <= 12 && +b >= 1 && +b <= 31 && day(monthDay(+a, +b, y && +y)));
+    take(/(이번\s?달|다음\s?달|담달|(\d{1,2})월)\s*(말일|말|(\d{1,2})일)/g, (m, which, month, x, d) => {
+      const first = month ? monthDay(+month, 1) : new Date(today.getFullYear(), today.getMonth() + (/이번/.test(which) ? 0 : 1), 1);
+      return day(new Date(first.getFullYear(), first.getMonth() + (d ? 0 : 1), d ? +d : 0));
+    });
+    take(/(\d{1,2})일(?!\s?(?:간|동안|전|뒤|후))/g, (m, d) => +d >= 1 && +d <= 31 && day(nextDayOfMonth(+d)));
+    take(/(?:(다다음\s?주|다담주|다음\s?주|담주|이번\s?주|금주)\s*)?([월화수목금토일])(?:요일|욜)/g, (m, week, name, at) =>
+      !week && /(매주|마다)\s*$/.test(rest.slice(0, at)) ? { type: 'skip' } : { ...day(weekday(name, week)), weekday: true });
+    take(/(다다음\s?주|다담주|다음\s?주|담주|이번\s?주)\s*([월화수목금토])(?![가-힣])/g, (m, week, name) => day(weekday(name, week)));
+    take(/내일\s?모레|낼\s?모레|모레|글피|내일|낼|오늘/g, m => day(addDays(today, /모레/.test(m) ? 2 : /글피/.test(m) ? 3 : /오늘/.test(m) ? 0 : 1)));
+
+    take(/(\d{1,2}):(\d{2})/g, (m, h, min) => +h < 24 && +min < 60 && { type: 'time', time: `${pad(h)}:${min}` });
+    take(/(오전|아침|새벽|오후|저녁|밤|낮|점심)?\s*(\d{1,2})시(?!간)\s*(반|(\d{1,2})분)?/g, (m, part = '', h, tail, min) => {
+      h = +h;
+      if (h > 24 || +min > 59) return;
+      if (/밤/.test(part) && h === 12) return { type: 'time', time: '23:59' };
+      if (/오전|아침|새벽/.test(part)) h %= 12;
+      else if (/낮|점심/.test(part)) h += h < 6 ? 12 : 0;
+      else if (h < 12 && (part || h < 9)) h += 12; // "7시" on its own means evening
+      return { type: 'time', time: `${pad(h % 24)}:${tail === '반' ? '30' : pad(min || 0)}` };
+    });
+    take(/자정|정오/g, m => ({ type: 'time', time: m === '정오' ? '12:00' : '23:59' }));
+
+    // In "7시 아니고 8시", 7시 is not the answer.
+    const live = hits.sort((a, b) => a.at - b.at)
+      .filter(h => h.type !== 'skip' && !/^\S{0,3}\s?(아니고|아니라|말고)/.test(message.slice(h.stop)));
+    const found = [];
+    let current = null;
+    for (const hit of live) {
+      if (hit.type === 'date') {
+        // "1/22 금욜" is one date, and the number decides.
+        const together = current?.date && !current.time && /^[\s(]*$/.test(rest.slice(current.stop, hit.at));
+        if (together && Boolean(hit.weekday) !== Boolean(current.weekday)) {
+          if (current.weekday) Object.assign(current, { date: hit.date, end: hit.end, weekday: hit.weekday });
+          current.stop = hit.stop;
+        } else if (current && !current.date) Object.assign(current, { date: hit.date, end: hit.end, stop: hit.stop });
+        else found.push(current = { ...hit });
+      } else if (current && !current.time) {
+        Object.assign(current, { time: hit.time, stop: hit.stop });
+      } else if (current && !current.endTime && /^\s*(-|부터|에서)\s*$/.test(rest.slice(current.stop, hit.at))) {
+        // "저녁 7시-9시": 9시 is after 7시, so it is evening too.
+        const later = `${+hit.time.slice(0, 2) + 12}${hit.time.slice(2)}`;
+        const endTime = hit.time <= current.time && later > current.time && later < '24' ? later : hit.time;
+        Object.assign(current, { endTime, stop: hit.stop });
+      } else {
+        found.push(current = { ...hit, date: current?.date });
+      }
+    }
+
+    const tidy = text => text.replace(/\([월화수목금토일]\)/g, ' ')
+      .replace(/\u0001+(까지|에서|부터|에는|에|쯤|으로|로|은|는|이)?(요|이요)?(?=[\s.,!?\u0001]|$)/g, ' ')
+      .replace(/\u0001+/g, ' ').replace(/아니고|아니라/g, ' ')
+      .replace(/\s+/g, ' ').replace(/ ,/g, ',').replace(/^[\s.,!?-]+|[\s.,!?~-]+$/g, '');
+    const speaker = /^[^\s:]{1,10}\s?:\s+/; // "민수: "
+    const whole = message.replace(/\s+/g, ' ').trim();
+    const titleFor = item => {
+      const from = Math.max(...['.', '!', '?', '\n'].map(c => rest.lastIndexOf(c, item.at))) + 1;
+      const length = rest.slice(item.stop).search(/[.!?\n]/);
+      const sentence = tidy(rest.slice(from, length < 0 ? undefined : item.stop + length)).replace(speaker, '');
+      return sentence.length > 3 ? sentence : tidy(rest) || whole;
+    };
+    const kindOf = item => {
+      const near = message.slice(item.at, item.stop + 4).slice(-5);
+      if (item.end) return 'event';
+      if (/까지|안에/.test(near)) return 'task';
+      return !EVENT.test(message) && TASK.test(message) ? 'task' : 'event';
+    };
+    if (!found.length) return TASK.test(message) ? [{ kind: 'task', title: whole, date: '', end: '', time: '', endTime: '' }] : [];
+    return found.map(item => ({
+      kind: kindOf(item), title: titleFor(item), date: iso(item.date ?? today),
+      end: item.end ? iso(item.end) : '', time: item.time ?? '', endTime: item.endTime ?? '',
+    }));
+  }
+  // parser:end
+
+  const $ = id => document.getElementById(id);
+  const service = { url: '', key: '' };
+  let drafts = [];
+  let current = null; // the draft open in the editor
+  let edit = null; // its unsaved values
+  let before = '';
+
+  function store() {
+    try { localStorage.setItem(STORE, JSON.stringify({ message: $('message').value, drafts })); } catch {}
+  }
+
+  const at = (date, time) => {
+    const [y, m, d] = date.split('-').map(Number);
+    return new Date(y, m - 1, d, ...(time || '00:00').split(':').map(Number));
+  };
+  const clock = date => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const showDate = date => at(date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const showTime = time => at('2000-01-01', time).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+
+  // Without a time: 09:00, or in an hour if it is today.
+  function defaultTime(date) {
+    const now = new Date();
+    if (date !== iso(now)) return '09:00';
+    return now.getHours() === 23 ? '23:59' : `${pad(now.getHours() + 1)}:${pad(now.getMinutes())}`;
+  }
+
+  // Fills in every start and end value, as the editor shows them.
+  function expand(d) {
+    const time = d.time || defaultTime(d.date);
+    let { end = '', endTime = '' } = d;
+    if (d.date && !endTime) {
+      const later = at(d.date, time);
+      later.setHours(later.getHours() + 1);
+      endTime = end ? time : clock(later);
+      end ||= d.time ? iso(later) : d.date;
+    } else if (d.date && !end) {
+      end = endTime < time ? iso(addDays(at(d.date), 1)) : d.date;
+    }
+    return { kind: d.kind, title: d.title, date: d.date, time, endDate: end, endTime, allDay: d.kind === 'event' && !d.time, place: d.place ?? '', notes: d.notes ?? '' };
+  }
+
+  function collapse(e) {
+    const timed = e.kind === 'task' || !e.allDay;
+    return { kind: e.kind, title: e.title.trim(), date: e.date, time: timed ? e.time : '', end: e.kind === 'event' && e.endDate !== e.date ? e.endDate : '', endTime: e.kind === 'event' && timed ? e.endTime : '', place: e.place, notes: e.notes };
+  }
+
+  function endsTooEarly(e) {
+    if (e.kind === 'task' || !e.date || !e.endDate) return false;
+    return e.allDay ? e.endDate < e.date : at(e.endDate, e.endTime) < at(e.date, e.time);
+  }
+
+  // What the shortcut receives. Dates are plain local times.
+  function payload(e) {
+    const title = e.title.trim();
+    const { place, notes } = e;
+    if (e.kind === 'task') return { kind: 'task', title, start: `${e.date} ${e.time}`, end: '', location: '', notes: [place, notes].filter(Boolean).join('\n\n') };
+    if (e.allDay) return { kind: 'allday', title, start: e.date, end: e.endDate, location: place, notes };
+    return { kind: 'timed', title, start: `${e.date} ${e.time}`, end: `${e.endDate} ${e.endTime}`, location: place, notes };
+  }
+
+  function summary(d) {
+    if (!d.date) return 'No Date';
+    const start = showDate(d.date) + (d.time ? ` at ${showTime(d.time)}` : '');
+    return d.end && d.end !== d.date ? `${start} – ${showDate(d.end)}` : start;
+  }
+
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    svg.setAttribute('class', 'chevron');
+    svg.setAttribute('width', 18);
+    svg.setAttribute('height', 18);
+    use.setAttribute('href', `#${name}`);
+    svg.append(use);
+    return svg;
+  }
+
+  function element(tag, className, text = '') {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+  }
+
+  function render() {
+    const rows = drafts.map(d => {
+      const row = element('button', `row draft ${d.kind}${d.sent ? ' sent' : ''}`);
+      const text = element('span', 'text');
+      text.append(element('span', '', d.title || 'Untitled'), element('span', d.check ? 'warn' : '', summary(d)));
+      row.append(element('span', 'mark'), text, icon(d.sent ? 'check' : 'right'));
+      if (d.sent) row.setAttribute('aria-label', `${d.title}, ${summary(d)}, added`);
+      row.addEventListener('click', () => openEditor(d));
+      return row;
+    });
+    const add = element('button', 'row action');
+    add.append(element('span', '', 'New Draft'));
+    add.addEventListener('click', () => openEditor(null));
+    $('drafts').replaceChildren(...rows, add);
+    const empty = !$('message').value.trim() && !drafts.length;
+    $('clear').hidden = empty;
+    $('paste').hidden = !empty;
+    $('ask').hidden = !(service.url && service.key);
+    $('ask').disabled = !$('message').value.trim();
+  }
+
+  const FIELDS = { title: 'title', date: 'date', time: 'time', 'end-date': 'endDate', 'end-time': 'endTime', place: 'place', notes: 'notes' };
+
+  function openEditor(draft) {
+    current = draft;
+    edit = expand(draft ?? { kind: 'event', title: '', date: iso(new Date()), time: defaultTime(iso(new Date())), notes: $('message').value.trim() });
+    before = JSON.stringify(edit);
+    $('discard').hidden = true;
+    $('delete').parentElement.hidden = !draft;
+    // The picker's Reset button goes back to these.
+    for (const [id, key] of Object.entries(FIELDS)) if ($(id).closest('.pill')) $(id).defaultValue = edit[key];
+    showEditor();
+    openSheet($('editor'));
+  }
+
+  // Focus the sheet itself, so no button starts with a focus ring.
+  function openSheet(sheet) {
+    sheet.showModal();
+    sheet.focus();
+    sheet.scrollTop = 0;
+  }
+
+  function showEditor() {
+    const task = edit.kind === 'task';
+    $('editor').classList.toggle('task', task);
+    document.querySelector(`[name=kind][value=${edit.kind}]`).checked = true;
+    $('start-label').textContent = task ? 'Date' : 'Starts';
+    $('all-day').checked = edit.allDay;
+    document.querySelectorAll('.event-only').forEach(el => el.hidden = task);
+    document.querySelectorAll('.timed').forEach(el => el.hidden = !task && edit.allDay);
+    const early = endsTooEarly(edit);
+    for (const [id, key] of Object.entries(FIELDS)) {
+      if ($(id).value !== edit[key]) $(id).value = edit[key];
+      const pill = $(id).closest('.pill');
+      if (!pill) continue;
+      pill.classList.toggle('empty', !edit[key]);
+      pill.classList.toggle('wrong', early && id.startsWith('end'));
+      pill.firstElementChild.textContent = !edit[key] ? 'Add' : $(id).type === 'date' ? showDate(edit[key]) : showTime(edit[key]);
+    }
+    const check = current?.check && edit.date === current.date ? current.check : '';
+    $('check-date').textContent = check;
+    $('check-date').hidden = !check;
+    const ready = edit.title.trim() && edit.date && edit.time && (task || (edit.endDate && edit.endTime)) && !early;
+    if (ready) $('save').href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT)}&input=text&text=${encodeURIComponent(JSON.stringify(payload(edit)))}`;
+    else $('save').removeAttribute('href');
+    $('save').setAttribute('aria-disabled', !ready);
+  }
+
+  // Moving the start moves the end with it, as in Calendar.
+  function change(key, value) {
+    const old = { ...edit };
+    edit[key] = value;
+    if ((key === 'date' || key === 'time') && edit.date && edit.time) {
+      if (!old.date || !old.endDate) {
+        const { endDate, endTime } = expand({ ...edit, end: '', endTime: '' });
+        Object.assign(edit, { endDate, endTime });
+      } else if (old.time && old.endTime) {
+        const end = new Date(at(edit.date, edit.time).getTime() + (at(old.endDate, old.endTime) - at(old.date, old.time)));
+        Object.assign(edit, { endDate: iso(end), endTime: clock(end) });
+      }
+    }
+    if (key === 'allDay' && endsTooEarly(edit)) edit.endDate = iso(addDays(at(edit.date), 1));
+    showEditor();
+  }
+
+  function cancelEditor() {
+    if (JSON.stringify(edit) === before) $('editor').close();
+    else $('discard').hidden = false;
+  }
+
+  // Keeps drafts that were already saved, and does not offer them again.
+  function replaceDrafts(found) {
+    const sent = drafts.filter(d => d.sent);
+    const source = d => [d.date || d.title, d.time].join('|');
+    drafts = [...sent, ...found.map(d => ({ ...d, source: source(d) })).filter(d => !sent.some(s => s.source === d.source))];
+  }
+
+  function read() {
+    const message = $('message').value;
+    replaceDrafts(parse(message, new Date()).map(d => ({ ...d, place: '', notes: message.trim() })));
+    $('status').textContent = '';
+    render();
+    store();
+  }
+
+  // The rules are reliable on dates, so point out a date that only the AI came up with.
+  function dateCheck(date, byRules) {
+    const dates = [...new Set(byRules.flatMap(d => [d.date, d.end]).filter(Boolean))];
+    return date && dates.length && !dates.includes(date) ? `${dates.map(showDate).join(' or ')}?` : '';
+  }
+
+  async function askAI() {
+    const message = $('message').value.trim();
+    const now = new Date();
+    $('ask').disabled = true;
+    $('ask').textContent = 'Reading…';
+    $('status').textContent = '';
+    let problem = '';
+    let items = [];
+    try {
+      const response = await fetch(`${service.url}/drafts`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${service.key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, now: `${iso(now)}T${clock(now)}` }),
+        signal: AbortSignal.timeout(45000),
+      });
+      const result = await response.json();
+      if (response.ok && Array.isArray(result.items)) items = result.items;
+      else problem = result.error || 'Can’t connect';
+    } catch {
+      problem = 'Can’t connect';
+    }
+    $('ask').textContent = 'Read with AI';
+    $('ask').disabled = false;
+    // An answer for a message that has since been edited is out of date.
+    if ($('message').value.trim() !== message) return;
+    if (problem) { $('status').textContent = problem; return; }
+    const byRules = parse(message, now);
+    replaceDrafts(items.map(d => ({ ...d, notes: message, check: dateCheck(d.date, byRules) })));
+    $('status').textContent = items.length ? '' : 'No events or reminders';
+    render();
+    store();
+  }
+
+  $('message').addEventListener('input', read);
+  $('ask').addEventListener('click', askAI);
+  $('clear').addEventListener('click', () => { $('message').value = ''; drafts = []; read(); });
+  $('paste').addEventListener('click', async () => {
+    try { $('message').value = await navigator.clipboard.readText(); read(); }
+    catch { $('message').focus(); }
+  });
+
+  for (const [id, key] of Object.entries(FIELDS)) $(id).addEventListener('input', () => change(key, $(id).value));
+  // Desktop browsers only open the picker from its small icon.
+  document.querySelectorAll('.pill input').forEach(input => input.addEventListener('click', () => { try { input.showPicker(); } catch {} }));
+  document.querySelectorAll('[name=kind]').forEach(input => input.addEventListener('change', () => change('kind', input.value)));
+  $('all-day').addEventListener('change', () => change('allDay', $('all-day').checked));
+  $('cancel').addEventListener('click', cancelEditor);
+  $('editor').addEventListener('cancel', event => { event.preventDefault(); cancelEditor(); });
+  $('discard').addEventListener('click', () => { $('discard').hidden = true; });
+  $('discard-changes').addEventListener('click', () => $('editor').close());
+  $('title').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) $('title').blur(); });
+  $('delete').addEventListener('click', () => { drafts = drafts.filter(d => d !== current); render(); store(); $('editor').close(); });
+  $('save').addEventListener('click', () => {
+    if (!$('save').hasAttribute('href')) return;
+    const saved = { ...collapse(edit), check: '', sent: true };
+    if (current) Object.assign(current, saved);
+    else drafts.push(saved);
+    // Let the link open first.
+    setTimeout(() => { render(); store(); $('editor').close(); });
+  });
+
+  // iPhone Safari slides the page up behind the keyboard, so fit the open sheet into what is left.
+  let tapY = 0; // where Notes was last tapped, within the sheet
+  $('notes').addEventListener('click', event => {
+    tapY = event.clientY - $('editor').getBoundingClientRect().top + $('editor').scrollTop;
+  });
+  function fitSheet() {
+    const { height, offsetTop } = visualViewport;
+    // Not innerHeight: Safari shrinks it as the page slides.
+    const keyboard = document.documentElement.clientHeight - height > 100;
+    for (const sheet of document.querySelectorAll('dialog')) {
+      const fit = keyboard && sheet.open;
+      const opening = fit && !sheet.style.top;
+      Object.assign(sheet.style, {
+        top: fit ? `${offsetTop + 12}px` : '',
+        bottom: fit ? 'auto' : '',
+        height: fit ? `${height - 12}px` : '',
+        boxShadow: fit ? '0 200px 0 var(--bg)' : '', // fills the gap above the keyboard
+      });
+      const field = document.activeElement;
+      if (!fit || !sheet.contains(field)) continue;
+      // Showing all of a long field would make it jump, so show the tapped line instead.
+      if (field.offsetHeight < height / 2) field.scrollIntoView({ block: 'nearest' });
+      else if (opening && field === $('notes')) sheet.scrollTop = Math.max(sheet.scrollTop, tapY - sheet.clientHeight + 60);
+    }
+  }
+  visualViewport.addEventListener('resize', fitSheet);
+  visualViewport.addEventListener('scroll', fitSheet);
+
+  $('open-settings').addEventListener('click', () => {
+    $('service-url').value = service.url;
+    $('service-key').value = service.key;
+    openSheet($('settings'));
+  });
+  $('settings-cancel').addEventListener('click', () => $('settings').close());
+  $('settings-save').addEventListener('click', () => {
+    service.url = $('service-url').value.trim().replace(/\/+$/, '');
+    service.key = $('service-key').value.trim();
+    try { localStorage.setItem(`${STORE}-service`, JSON.stringify(service)); } catch {}
+    render();
+    $('settings').close();
+  });
+
+  try { Object.assign(service, JSON.parse(localStorage.getItem(`${STORE}-service`))); } catch {}
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved) { $('message').value = saved.message; drafts = saved.drafts; }
+  } catch {}
+  render();
+</script>
+</html>
