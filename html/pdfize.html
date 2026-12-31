@@ -1,0 +1,1029 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pdfize</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; background: light-dark(#f4f5f7, #15171b); color: light-dark(#1b2230, #e6e8ec); }
+  main { width: min(100% - 2rem, 34rem); margin: 2.5rem auto; display: grid; gap: 1rem; }
+  h1, p { margin: 0; }
+  h1 { font-size: 1.5rem; }
+  .muted { color: light-dark(#5a6375, #a0a8b6); font-size: .9rem; }
+  .drop { display: grid; place-items: center; gap: .25rem; min-height: 9rem; padding: 1rem; border: 2px dashed light-dark(#a9b1bf, #525b6b); border-radius: .75rem; background: light-dark(white, #1e2127); text-align: center; cursor: pointer; overflow-wrap: anywhere; }
+  .drop:is(:hover, :focus-within, .over) { border-color: light-dark(#1f63d6, #7aaaff); }
+  .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  .row label:not(.button) { flex: 1 1 10rem; display: grid; gap: .25rem; font-size: .9rem; }
+  .row input { width: 100%; }
+  input, button, .button { font: inherit; padding: .55rem .9rem; border: 1px solid light-dark(#a9b1bf, #525b6b); border-radius: .5rem; background: light-dark(white, #1e2127); color: inherit; text-decoration: none; }
+  button, .button { cursor: pointer; }
+  .primary { background: #1f63d6; border-color: #1f63d6; color: white; }
+  button:disabled { opacity: .5; cursor: default; }
+  details { display: grid; gap: .5rem; }
+  details p { margin: .5rem 0; overflow-wrap: anywhere; }
+  summary { cursor: pointer; }
+  progress { width: 100%; }
+  #status { overflow-wrap: anywhere; }
+  #status.error { color: light-dark(#b3261e, #ff9a92); }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <h1>pdfize</h1>
+  <p class="muted">Convert Word, PowerPoint and Hangul (HWP) files to PDF. Files stay on this device. The first conversion downloads about 90 MB (HWP needs about 12 MB more), so use Wi-Fi.</p>
+  <label class="drop">
+    <input type="file" id="file" accept=".doc,.docx,.ppt,.pptx,.hwp,.hwpx">
+    <strong id="file-name">Choose or drop a file</strong>
+    <span class="muted">.docx, .pptx, .doc, .ppt, .hwp or .hwpx</span>
+  </label>
+  <div class="row">
+    <label>Pages (optional)<input id="pages" placeholder="1,3,5-8" autocomplete="off"></label>
+    <button id="convert" class="primary" disabled>Convert to PDF</button>
+  </div>
+  <progress id="progress" max="1" hidden></progress>
+  <p id="status" role="status"></p>
+  <p id="substitutes" class="muted" hidden></p>
+  <div class="row" id="result" hidden>
+    <a class="button primary" id="download">Download PDF</a>
+    <button id="share" hidden>Share</button>
+  </div>
+  <details>
+    <summary>Fonts</summary>
+    <p class="muted">Text wraps exactly as designed only with the file's own fonts. Add .ttf, .otf or .ttc files (such as malgun.ttf) and they stay in this browser.</p>
+    <p id="font-list"></p>
+    <div class="row">
+      <label class="button">Add fonts<input type="file" id="fonts" accept=".ttf,.otf,.ttc" multiple hidden></label>
+      <button id="clear-fonts" hidden>Remove added fonts</button>
+    </div>
+  </details>
+</main>
+
+<script type="text/plain" id="worker-source">
+  // Runs LibreOffice (WebAssembly build) off the main thread.
+  const CDN = 'https://cdn.jsdelivr.net/npm/@bentopdf/libreoffice-wasm@2.3.1/assets/';
+  const FONTS = 'https://cdn.jsdelivr.net/gh/notofonts/noto-cjk@Sans2.004/Sans/SubsetOTF/KR/';
+  const SOFFICE_JS_HASH = 'sha384-s1+4mZPvkfq3mVAhcFMA5+KEtdKaKrsGB2nW2Z7vOjNaCwKHezYVCln/pDw+y2ul';
+  const CACHE = 'pdfize-libreoffice-2.3.1';
+  const FONT_FILES = [FONTS + 'NotoSansKR-Regular.otf', FONTS + 'NotoSansKR-Bold.otf',
+    'https://cdn.jsdelivr.net/gh/stipub/stixfonts@v2.13b171/fonts/static_otf/STIXTwoMath-Regular.otf'];
+  const post = (type, data = {}, transfer) => self.postMessage({ type, ...data }, transfer);
+  const loaded = {};
+  const EXPECTED = 48763638 + 28604373;
+
+  // Large files are often dropped from the HTTP cache, so keep them in Cache Storage.
+  async function cached(url, options) {
+    let cache;
+    try {
+      cache = await caches.open(CACHE);
+      const hit = await cache.match(url);
+      if (hit) return hit;
+    } catch { cache = null; }
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
+    if (cache) {
+      const copy = response.clone();
+      pendingWrites.push(cache.put(url, copy).catch(error => console.warn('Not cached:', url, error)));
+    }
+    return response;
+  }
+  const pendingWrites = [];
+
+  async function gunzipped(name) {
+    const response = await cached(CDN + name);
+    const counter = new TransformStream({
+      transform(chunk, controller) {
+        loaded[name] = (loaded[name] ?? 0) + chunk.length;
+        post('progress', { value: Object.values(loaded).reduce((a, b) => a + b, 0) / EXPECTED });
+        controller.enqueue(chunk);
+      }
+    });
+    return response.body.pipeThrough(counter).pipeThrough(new DecompressionStream('gzip'));
+  }
+
+  // The build asks for up to 4 GB of address space, which phones may refuse.
+  function allocateMemory() {
+    let failure;
+    for (const maximum of [32768, 24576, 16384]) {
+      try {
+        return new WebAssembly.Memory({ initial: 16384, maximum, shared: true });
+      } catch (error) { failure = error; }
+    }
+    throw new Error('This device does not have enough memory for LibreOffice. ' + failure);
+  }
+
+  let kit;
+  const cString = text => {
+    const bytes = new TextEncoder().encode(text + '\0');
+    const pointer = Module._malloc(bytes.length);
+    Module.HEAPU8.set(bytes, pointer);
+    return pointer;
+  };
+  const withStrings = (texts, run) => {
+    const pointers = texts.map(cString);
+    try { return run(...pointers); } finally { pointers.forEach(p => Module._free(p)); }
+  };
+  function lastError() {
+    const pointer = Module._lok_getError(kit);
+    if (!pointer) return '';
+    const heap = Module.HEAPU8;
+    let end = pointer;
+    while (heap[end]) end++;
+    return new TextDecoder().decode(heap.slice(pointer, end));
+  }
+
+  // In PowerPoint, small scripts do not push lines apart. LibreOffice sizes lines by the font's
+  // ascent and descent, so make them small enough in the math font.
+  function flattenMathFont(buffer) {
+    const view = new DataView(buffer);
+    const tables = {};
+    for (let i = 0; i < view.getUint16(4); i++) {
+      const record = 12 + i * 16;
+      tables[String.fromCharCode(...new Uint8Array(buffer, record, 4))] = view.getUint32(record + 8);
+    }
+    const em = view.getUint16(tables.head + 18), ascent = 0.8 * em, descent = 0.1 * em;
+    const hhea = tables.hhea, os2 = tables['OS/2'];
+    view.setInt16(hhea + 4, ascent); view.setInt16(hhea + 6, -descent); view.setInt16(hhea + 8, 0);
+    view.setInt16(os2 + 68, ascent); view.setInt16(os2 + 70, -descent); view.setInt16(os2 + 72, 0);
+    view.setUint16(os2 + 74, ascent); view.setUint16(os2 + 76, descent);
+  }
+
+  async function start() {
+    const wasmMemory = allocateMemory();
+    post('status', { text: 'Loading LibreOffice…' });
+    const [script, data, wasmModule, ...fonts] = await Promise.all([
+      cached(CDN + 'soffice.js', { integrity: SOFFICE_JS_HASH }).then(r => r.blob()),
+      gunzipped('soffice.data.gz').then(s => new Response(s).arrayBuffer()),
+      gunzipped('soffice.wasm.gz').then(s => WebAssembly.compileStreaming(
+        new Response(s, { headers: { 'Content-Type': 'application/wasm' } }))),
+      ...FONT_FILES.map(name => cached(name).then(r => r.arrayBuffer()))
+    ]);
+    await Promise.all(pendingWrites);
+    post('status', { text: 'Starting LibreOffice…' });
+    const scriptUrl = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
+    const log = [];
+    const keep = line => { log.push(line); if (log.length > 30) log.shift(); };
+    await new Promise((resolve, reject) => {
+      self.Module = {
+        wasmMemory,
+        noInitialRun: true, // The build's main() races with the LibreOfficeKit start-up below and can deadlock.
+        mainScriptUrlOrBlob: scriptUrl,
+        locateFile: path => CDN + path,
+        getPreloadedPackage: () => data,
+        instantiateWasm(imports, receive) {
+          WebAssembly.instantiate(wasmModule, imports).then(instance => receive(instance, wasmModule), reject);
+          return {};
+        },
+        print: keep,
+        printErr: keep,
+        onAbort: reason => { const error = new Error('LibreOffice stopped: ' + reason); console.error(log.join('\n')); reject(error); post('error', { text: error.message }); },
+        onRuntimeInitialized: resolve
+      };
+      importScripts(scriptUrl);
+    });
+    flattenMathFont(fonts[2]);
+    FONT_FILES.forEach((name, index) =>
+      Module.FS.writeFile('/instdir/share/fonts/truetype/' + name.split('/').pop(), new Uint8Array(fonts[index])));
+    // Fonts the user added; LibreOffice only scans for fonts while starting.
+    const userFonts = await caches.open('pdfize-fonts');
+    for (const [index, request] of (await userFonts.keys()).entries()) {
+      const bytes = await (await userFonts.match(request)).arrayBuffer();
+      Module.FS.writeFile(`/instdir/share/fonts/truetype/user-${index}.${request.url.split('.').pop()}`, new Uint8Array(bytes));
+    }
+    kit = withStrings(['/instdir/program'], path => Module._libreofficekit_hook(path));
+    if (!kit) throw new Error('LibreOffice did not start.');
+  }
+
+  function convert({ bytes, extension, pages }) {
+    const input = '/tmp/input.' + extension;
+    const output = '/tmp/output.pdf';
+    const options = pages ? JSON.stringify({ PageRange: { type: 'string', value: pages } }) : '';
+    let doc = 0;
+    try {
+      Module.FS.writeFile(input, new Uint8Array(bytes));
+      doc = withStrings(['file://' + input], url => Module._lok_documentLoad(kit, url));
+      if (!doc) throw new Error('Could not open the file. ' + lastError());
+      const saved = withStrings(['file://' + output, 'pdf', options],
+        (url, format, filter) => Module._lok_documentSaveAs(doc, url, format, filter));
+      if (!saved) throw new Error('Could not export the PDF. ' + lastError());
+      return new Uint8Array(Module.FS.readFile(output)).slice();
+    } finally {
+      if (doc) Module._lok_documentDestroy(doc);
+      for (const path of [input, output]) try { Module.FS.unlink(path); } catch {}
+    }
+  }
+
+  let ready;
+  self.onmessage = async ({ data: job }) => {
+    try {
+      let began = performance.now();
+      await (ready ??= start());
+      const startup = performance.now() - began;
+      post('status', { text: 'Converting…' });
+      began = performance.now();
+      const pdf = convert(job);
+      post('done', { pdf, startup, conversion: performance.now() - began, memory: Module.HEAPU8.length }, [pdf.buffer]);
+    } catch (error) {
+      post('error', { text: String(error?.message ?? error) });
+    }
+  };
+</script>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const TYPES = /\.(docx?|pptx?|hwpx?)$/i;
+  const PAGES = /^[1-9]\d*(-[1-9]\d*)?(,[1-9]\d*(-[1-9]\d*)?)*$/;
+  let file, worker, pdfUrl, pdfFile, busy = false;
+
+  // Threads need cross-origin isolation. The service worker adds the headers after one reload.
+  const isolated = (async () => {
+    if (crossOriginIsolated) { sessionStorage.removeItem('pdfize-reloaded'); return true; }
+    if (!('serviceWorker' in navigator)) return false;
+    await navigator.serviceWorker.register('pdfize-sw.js', { scope: './pdfize' });
+    await navigator.serviceWorker.ready;
+    if (sessionStorage.getItem('pdfize-reloaded')) return false;
+    sessionStorage.setItem('pdfize-reloaded', '1');
+    location.reload();
+    return new Promise(() => {});
+  })().catch(error => { console.error(error); return false; });
+
+  function status(text, isError = false) {
+    $('status').textContent = text;
+    $('status').classList.toggle('error', isError);
+  }
+  function finish() {
+    busy = false;
+    $('progress').hidden = true;
+    $('convert').disabled = !file;
+  }
+  function fail(text) {
+    status(text, true);
+    finish();
+    worker?.terminate(); // A failed LibreOffice instance may be unusable; start afresh next time.
+    worker = null;
+  }
+  function choose(next) {
+    if (!next || busy) return;
+    if (!TYPES.test(next.name)) return status('Choose a .docx, .pptx, .doc, .ppt, .hwp or .hwpx file.', true);
+    file = next;
+    $('file-name').textContent = file.name;
+    $('result').hidden = true;
+    $('convert').disabled = false;
+    $('substitutes').hidden = true;
+    status('');
+  }
+
+  function startWorker() {
+    const url = URL.createObjectURL(new Blob([$('worker-source').textContent], { type: 'text/javascript' }));
+    const next = new Worker(url);
+    next.onerror = event => fail('LibreOffice crashed. ' + (event.message ?? ''));
+    next.onmessage = ({ data }) => {
+      if (data.type === 'progress') $('progress').value = Math.min(1, data.value);
+      if (data.type === 'status') {
+        status(data.text);
+        if (data.text !== 'Loading LibreOffice…') $('progress').removeAttribute('value');
+      }
+      if (data.type === 'error') fail(data.text);
+      if (data.type === 'done') {
+        if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+        pdfFile = new File([data.pdf], file.name.replace(TYPES, '.pdf'), { type: 'application/pdf' });
+        pdfUrl = URL.createObjectURL(pdfFile);
+        $('download').href = pdfUrl;
+        $('download').download = pdfFile.name;
+        $('share').hidden = !navigator.canShare?.({ files: [pdfFile] });
+        $('result').hidden = false;
+        window.lastRun = data;
+        status(`Done in ${((data.startup + data.conversion) / 1000).toFixed(1)} s (${Math.ceil(pdfFile.size / 1024)} KB).`);
+        finish();
+      }
+    };
+    return next;
+  }
+
+  // ---- Repairs for files that LibreOffice would not lay out as the source specifies ----
+
+  const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const NS_M = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
+  const MATH_FONT = 'https://cdn.jsdelivr.net/gh/stipub/stixfonts@v2.13b171/fonts/static_otf/STIXTwoMath-Regular.otf';
+  const SCRIPT_SCALE = 0.73; // Office Math's size for scripts and inline fractions.
+  const OPERATORS = new Set('=≈≠∈∉≪≫<>≤≥←→⇒⇔⊂⊆∝∼≃≅+−±∓×·⋅');
+  const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const parseXml = text => {
+    const xml = new DOMParser().parseFromString(text, 'application/xml');
+    if (xml.getElementsByTagName('parsererror').length) throw new Error('Damaged XML in the file.');
+    return xml;
+  };
+
+  const childrenOf = (node, name) => node ? [...node.children].filter(e => e.localName === name) : [];
+  const childOf = (node, ...path) => path.reduce((parent, name) => childrenOf(parent, name)[0], node);
+
+  // Remove an embedded PDF comment when the EMF also draws its own paths.
+  function repairEmf(data) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const u32 = offset => view.getUint32(offset, true);
+    if (data.length < 88 || u32(0) !== 1 || u32(40) !== 0x464d4520 || u32(48) !== data.length) return data;
+    const records = [];
+    let offset = 0, kind = 0, removed = false, drawsPaths = false;
+    while (offset + 8 <= data.length) {
+      kind = u32(offset);
+      const size = u32(offset + 4);
+      if (size < 8 || size % 4 || offset + size > data.length) return data;
+      // EMR_GDICOMMENT / GDICOMMENT_MULTIFORMATS with a single PDF payload.
+      if (kind === 70 && size >= 64 && u32(offset + 12) === 0x43494447 && u32(offset + 16) === 0x40000004
+          && u32(offset + 36) === 1 && u32(offset + 40) === 0x50444620
+          && u32(offset + 56) === 0x46445025 && data[offset + 60] === 0x2d) {
+        removed = true;
+      } else {
+        records.push(data.subarray(offset, offset + size));
+        drawsPaths ||= kind >= 62 && kind <= 64; // EMR_FILLPATH, STROKEANDFILLPATH, STROKEPATH.
+      }
+      offset += size;
+    }
+    if (offset !== data.length || kind !== 14 || !removed || !drawsPaths) return data;
+    const updated = new Uint8Array(records.reduce((total, record) => total + record.length, 0));
+    let position = 0;
+    for (const record of records) { updated.set(record, position); position += record.length; }
+    const header = new DataView(updated.buffer);
+    header.setUint32(48, updated.length, true);
+    header.setUint32(52, records.length, true);
+    return updated;
+  }
+
+  function serializeDrawing(element) {
+    if (element.namespaceURI !== NS_A) return '';
+    const attributes = [...element.attributes].filter(a => !a.name.includes(':') && a.name !== 'xmlns')
+      .map(a => ` ${a.name}="${escapeXml(a.value).replace(/"/g, '&quot;')}"`).join('');
+    const text = element.firstChild?.nodeType === 3 ? escapeXml(element.firstChild.data) : '';
+    const inner = text + [...element.children].map(serializeDrawing).join('');
+    return inner ? `<a:${element.localName}${attributes}>${inner}</a:${element.localName}>` : `<a:${element.localName}${attributes}/>`;
+  }
+
+  // Math italics are separate characters, so the font's own italic style must stay off.
+  const mathItalic = text => text.replace(/[a-zA-Z]/g, letter => letter === 'h' ? '\u210e'
+    : String.fromCodePoint(letter.charCodeAt(0) + (letter < 'a' ? 0x1d434 - 65 : 0x1d44e - 97)));
+  const measure = document.createElement('canvas').getContext('2d');
+  function mathWidth(text) { // In ems.
+    measure.font = '100px pdfize-math';
+    return measure.measureText(text).width / 100;
+  }
+  let mathFont;
+  const loadMathFont = () => mathFont ??= (async () => {
+    const cache = await caches.open('pdfize-libreoffice-2.3.1');
+    if (!await cache.match(MATH_FONT)) await cache.add(MATH_FONT);
+    const face = new FontFace('pdfize-math', await (await cache.match(MATH_FONT)).arrayBuffer());
+    document.fonts.add(await face.load());
+  })();
+
+  // Lay Office Math out as text runs. Each run has a scale and a vertical shift in ems of the
+  // surrounding text. A run with a gap instead of text moves the pen, backwards if negative,
+  // which is how scripts and fractions are stacked.
+  const runsWidth = runs => runs.reduce((total, run) => total + (run.gap ?? mathWidth(run.text) * run.scale), 0);
+
+  // A bar of the given width, centred at the given height: line pieces, the last one overlapping.
+  function fractionBar(width, height, props) {
+    const piece = '\u23af', full = mathWidth(piece);
+    const scale = Math.min(0.73, width / full);
+    const box = measure.measureText(piece);
+    const shift = height - (box.actualBoundingBoxAscent - box.actualBoundingBoxDescent) / 200 * scale;
+    const count = Math.ceil(width / (full * scale) - 0.001);
+    const line = text => ({ text, props, scale, shift, bar: true });
+    if (count < 2) return [line(piece)];
+    return [line(piece.repeat(count - 1)), { gap: width - count * full * scale, props, scale: 1, shift: 0 }, line(piece)];
+  }
+
+  let flattenedMath = false; // Set when a matrix or stacked equation lost its rows.
+  function mathRuns(element, style) {
+    const { props, scale, shift } = style;
+    const name = element.localName;
+    const child = tag => childOf(element, tag);
+    const control = element.getElementsByTagNameNS(NS_M, 'ctrlPr')[0]?.getElementsByTagNameNS(NS_A, 'rPr')[0];
+    const inner = { ...style, props: control ?? props };
+    const inside = (node, change = {}) => node ? [...node.children].flatMap(e => mathRuns(e, { ...inner, ...change })) : [];
+    const spacedInside = (node, change) => spaceOperators(inside(node, change)); // For parts that get measured.
+    const text = value => value ? [{ text: value, props: inner.props, scale, shift }] : [];
+    const gap = width => Math.abs(width) < 0.001 ? [] : [{ gap: width, props: inner.props, scale: 1, shift: 0 }];
+    const small = change => ({ scale: scale * SCRIPT_SCALE, shift: shift + change * scale, script: true });
+
+    if (name === 'r') {
+      const upright = childOf(element, 'rPr', 'nor') || childOf(element, 'rPr', 'sty')?.getAttributeNS(NS_M, 'val') === 'p';
+      const own = childrenOf(element, 'rPr').find(e => e.namespaceURI === NS_A) ?? props;
+      const value = childrenOf(element, 't').map(t => t.textContent).join('');
+      return value ? [{ text: upright ? value : mathItalic(value), props: own, scale, shift, spaced: !style.script }] : [];
+    }
+    if (name === 'sSup') return [...inside(child('e')), ...inside(child('sup'), small(0.36))];
+    if (name === 'sSub') return [...inside(child('e')), ...inside(child('sub'), small(-0.18))];
+    if (name === 'sSubSup') {
+      const sub = inside(child('sub'), small(-0.25)), sup = inside(child('sup'), small(0.4));
+      const subWidth = runsWidth(sub), supWidth = runsWidth(sup);
+      return [...inside(child('e')), ...sub, ...gap(-subWidth), ...sup, ...gap(Math.max(0, subWidth - supWidth))];
+    }
+    if (name === 'f') {
+      const type = childOf(element, 'fPr', 'type')?.getAttributeNS(NS_M, 'val');
+      if (type === 'lin' || type === 'skw') return [...inside(child('num')), ...text('/'), ...inside(child('den'))];
+      const size = style.display ? { scale, script: false } : { scale: scale * SCRIPT_SCALE, script: true };
+      const reach = style.display ? [0.62, -0.72] : [0.5, -0.46];
+      const over = { ...size, shift: shift + reach[0] * scale, display: false };
+      const num = spacedInside(child('num'), over);
+      const den = spacedInside(child('den'), { ...size, shift: shift + reach[1] * scale, display: false });
+      const numWidth = runsWidth(num), denWidth = runsWidth(den), width = Math.max(numWidth, denWidth) + 0.1 * scale;
+      const bar = type === 'noBar' ? gap(width) : fractionBar(width, shift + 0.25 * scale, inner.props);
+      return [...gap(0.08), ...bar, ...gap((-width - numWidth) / 2), ...num, ...gap((-numWidth - denWidth) / 2),
+        ...den, ...gap((width - denWidth) / 2 + 0.08)];
+    }
+    if (name === 'd') {
+      const delimiter = (tag, fallback) => {
+        const node = childOf(element, 'dPr', tag);
+        return text(node ? node.getAttributeNS(NS_M, 'val') ?? '' : fallback);
+      };
+      return [...delimiter('begChr', '('),
+        ...childrenOf(element, 'e').flatMap((part, index) => [...(index ? delimiter('sepChr', '|') : []), ...inside(part)]),
+        ...delimiter('endChr', ')')];
+    }
+    // Centre the limits above and below the base.
+    const limits = (base, below, above, low, high) => {
+      const under = inside(below, small(low)), over = inside(above, small(high));
+      const widths = [base, under, over].map(runsWidth), width = Math.max(...widths);
+      return [...gap((width - widths[0]) / 2), ...base, ...gap((-widths[0] - widths[1]) / 2), ...under,
+        ...gap((-widths[1] - widths[2]) / 2), ...over, ...gap((width - widths[2]) / 2)];
+    };
+    const value = (properties, tag, fallback) => childOf(element, properties, tag)?.getAttributeNS(NS_M, 'val') ?? fallback;
+    if (name === 'rad') {
+      const body = spacedInside(child('e')), width = runsWidth(body);
+      return [...inside(child('deg'), { scale: scale * 0.5, shift: shift + 0.45 * scale, script: true }), ...text('√'),
+        ...fractionBar(width, shift + 0.92 * scale, inner.props), ...gap(-width), ...body];
+    }
+    if (name === 'bar') {
+      const body = spacedInside(child('e')), width = runsWidth(body);
+      const height = value('barPr', 'pos', 'bot') === 'top' ? 0.78 : -0.25;
+      return [...fractionBar(width, shift + height * scale, inner.props), ...gap(-width), ...body];
+    }
+    if (name === 'acc') { // Accents are combining characters, so they join the last letter.
+      const body = spacedInside(child('e')), last = body.findLast(run => run.text);
+      if (last) last.text += value('accPr', 'chr', '\u0302');
+      return body;
+    }
+    if (name === 'nary') {
+      const symbol = text(value('naryPr', 'chr', '∫'));
+      const stacked = style.display && value('naryPr', 'limLoc', 'subSup') === 'undOvr';
+      if (stacked) return [...limits(symbol, child('sub'), child('sup'), -0.85, 1), ...gap(0.17), ...inside(child('e'))];
+      const sub = inside(child('sub'), small(-0.3)), sup = inside(child('sup'), small(0.5));
+      const subWidth = runsWidth(sub), supWidth = runsWidth(sup);
+      return [...symbol, ...sub, ...gap(-subWidth), ...sup, ...gap(Math.max(0, subWidth - supWidth) + 0.17), ...inside(child('e'))];
+    }
+    if (name === 'limLow') return limits(spacedInside(child('e')), child('lim'), null, -0.6, 0);
+    if (name === 'limUpp') return limits(spacedInside(child('e')), null, child('lim'), 0, 0.8);
+    if (name === 'm' || name === 'eqArr') { // Text runs cannot span lines, so rows go side by side.
+      flattenedMath = true;
+      const rows = childrenOf(element, name === 'm' ? 'mr' : 'e');
+      return rows.flatMap((row, index) => [...(index ? text(';\u2003') : []), ...(name === 'm'
+        ? childrenOf(row, 'e').flatMap((cell, column) => [...(column ? text('\u2003') : []), ...inside(cell)]) : inside(row))]);
+    }
+    if (name === 'func') return [...inside(child('fName')), ...inside(child('e'))];
+    return name.endsWith('Pr') ? [] : inside(element, { props, display: style.display || name === 'oMathPara' });
+  }
+
+  // Office Math puts space around binary operators and after commas, but not in scripts.
+  function spaceOperators(runs) {
+    let previous = '';
+    for (const run of runs) {
+      if (run.gap !== undefined || !run.spaced) { if (run.text) previous = run.text.at(-1); continue; }
+      run.spaced = false; // Parts that were measured are already spaced.
+      const letters = [...run.text];
+      run.text = letters.map((letter, index) => {
+        const before = previous;
+        previous = letter;
+        if ('→⇒⇔'.includes(letter) && !before) return `${letter}\u2005`;
+        if (OPERATORS.has(letter) && before && !OPERATORS.has(before) && !'([{,|‖'.includes(before)) return `\u2005${letter}\u2005`;
+        const number = /\d/.test(before) && /\d/.test(letters[index + 1] ?? '');
+        return letter === ',' && !number && !/\s/.test(letters[index + 1] ?? '') ? ',\u2009' : letter;
+      }).join('');
+    }
+    return runs;
+  }
+
+  function inlineMath(fragment) {
+    let root;
+    try {
+      root = parseXml(`<w xmlns:a="${NS_A}" xmlns:m="${NS_M}">${fragment}</w>`).documentElement;
+    } catch {
+      return `<a:r><a:t>${escapeXml(fragment.replace(/<[^>]+>/g, ''))}</a:t></a:r>`;
+    }
+    const runs = spaceOperators(mathRuns(root, { props: null, scale: 1, shift: 0 }));
+    const hair = mathWidth('\u200a');
+    return runs.map(({ text, gap, props, scale, shift, bar }) => {
+      const element = props ? props.cloneNode(true) : root.ownerDocument.createElementNS(NS_A, 'a:rPr');
+      element.setAttribute('i', '0');
+      if (text && /[\u{1d400}-\u{1d7ff}]/u.test(text)) element.setAttribute('b', '0'); // Already bold characters.
+      if (!childOf(element, 'latin')) element.appendChild(root.ownerDocument.createElementNS(NS_A, 'a:latin'));
+      childOf(element, 'latin').setAttribute('typeface', added.has('cambria math') ? 'Cambria Math' : 'STIX Two Math');
+      // finishMath() turns these into sizes once it knows the text size. LibreOffice applies
+      // letter spacing between letters only, so a gap is two hair spaces with spacing between them.
+      element.setAttribute('pdfize-math', [scale, shift, gap === undefined ? 0 : gap - 2 * hair * scale, bar ? 1 : 0].join(' '));
+      return `<a:r>${serializeDrawing(element)}<a:t>${escapeXml(text ?? '\u200a\u200a')}</a:t></a:r>`;
+    }).join('');
+  }
+
+  // PowerPoint stores text boxes with equations as real text plus a fallback picture, and
+  // LibreOffice draws the picture. If the picture is missing, use the text instead.
+  function restoreMathText(xml, missing) {
+    const pattern = /<mc:AlternateContent\b([^>]*>\s*<mc:Choice\b[^>]*\bRequires="a14"[^>]*)>(.*?)<\/mc:Choice>\s*<mc:Fallback\b[^>]*>(.*?)<\/mc:Fallback>\s*<\/mc:AlternateContent>/gs;
+    return xml.replace(pattern, (whole, declarations, choice, fallback) => {
+      const embeds = [...fallback.matchAll(/r:(?:embed|link)="([^"]+)"/g)].map(m => m[1]);
+      if (!embeds.some(id => missing.has(id))) {
+        // The picture already shows the bullets; keep LibreOffice from drawing the first one again.
+        return whole.replace(fallback, () => fallback.replace(/<a:p>(?:<a:pPr\b[^>]*\/>|<a:pPr\b.*?<\/a:pPr>)?/gs, '<a:p><a:pPr><a:buNone/></a:pPr>'));
+      }
+      // Display equations are centred unless they say otherwise.
+      choice = choice.replace(/<a:p>(?:(?!<\/a:p>).)*<m:oMathPara\b.*?<\/a:p>/gs, paragraph => {
+        const justify = paragraph.match(/<m:jc\b[^>]*val="(\w+)"/)?.[1];
+        const align = { left: 'l', right: 'r' }[justify] ?? 'ctr';
+        if (!/^<a:p><a:pPr\b/.test(paragraph)) return paragraph.replace('<a:p>', `<a:p><a:pPr algn="${align}"/>`);
+        return paragraph.replace(/^<a:p><a:pPr\b[^>]*>/, tag => {
+          // PowerPoint's centring takes the left margin off the right side as well.
+          const margin = align === 'ctr' && tag.match(/ marL="(\d+)"/)?.[1];
+          if (margin) tag = tag.replace(/ mar[LR]="\d+"/g, '').replace('<a:pPr', `<a:pPr marL="0" marR="${margin}"`);
+          return tag.replace(/ algn="\w*"/, '').replace('<a:pPr', `<a:pPr algn="${align}"`);
+        });
+      });
+      choice = choice.replace(/<a14:m>(.*?)<\/a14:m>/gs, (_, fragment) => inlineMath(fragment)).trim();
+      const extra = [...declarations.matchAll(/xmlns:(\w+)="([^"]*)"/g)]
+        .filter(([, prefix]) => prefix !== 'mc' && choice.includes(prefix + ':') && !choice.includes(`xmlns:${prefix}=`))
+        .map(([, prefix, uri]) => ` xmlns:${prefix}="${uri}"`).join('');
+      return choice.replace(/^<[\w:]+/, tag => tag + extra);
+    });
+  }
+
+  function missingTargets(rels, folder, entries) {
+    const missing = new Set();
+    for (const rel of parseXml(rels).getElementsByTagName('Relationship')) {
+      if (rel.getAttribute('TargetMode') === 'External') continue;
+      const target = rel.getAttribute('Target') ?? '';
+      const path = decodeURI(new URL(target, `http://x/${folder}/`).pathname.slice(1));
+      if (!target || target === 'NULL' || !(target in entries || path in entries)) missing.add(rel.getAttribute('Id'));
+    }
+    return missing;
+  }
+
+  // PowerPoint places no-wrap text from the stored box edge. LibreOffice instead resizes such
+  // boxes around their centre (or wraps them) when auto-fit is on, which moves the text.
+  const pinNoWrapBoxes = xml => xml.replace(/<a:bodyPr\b[^>]*[^>\/]>.*?<\/a:bodyPr>/gs, body =>
+    /^<a:bodyPr\b[^>]*\bwrap="none"/.test(body) ? body.replace(/<a:spAutoFit\s*\/>|<a:spAutoFit>\s*<\/a:spAutoFit>/, '<a:noAutofit/>') : body);
+
+  // PowerPoint stores how far it shrank text to fit (fontScale, lnSpcReduction). LibreOffice
+  // recalculates that with its own metrics, so write the stored result into the text instead.
+  function placeholder(shape) {
+    const ph = shape && childOf(shape, 'nvSpPr', 'nvPr', 'ph');
+    return ph && { type: ph.getAttribute('type') ?? 'obj', idx: ph.getAttribute('idx') };
+  }
+  function matchingShape(part, wanted, byIndex) {
+    const family = type => ({ ctrTitle: 'title', subTitle: 'body', obj: 'body' })[type] ?? type;
+    const shapes = part ? [...part.getElementsByTagName('p:sp')] : [];
+    const exact = byIndex && wanted.idx !== null && shapes.find(shape => placeholder(shape)?.idx === wanted.idx);
+    return exact || shapes.find(shape => { const ph = placeholder(shape); return ph && family(ph.type) === family(wanted.type); });
+  }
+
+  // Where a size or spacing is not set on the text, these lists hold it, in PowerPoint's order.
+  function inheritedLists(body, layout, master, presentation) {
+    const ph = placeholder(body.parentNode);
+    const lists = [childOf(body, 'lstStyle')];
+    if (ph) {
+      lists.push(childOf(matchingShape(layout, ph, true), 'txBody', 'lstStyle'));
+      lists.push(childOf(matchingShape(master, ph, false), 'txBody', 'lstStyle'));
+    } else {
+      lists.push(presentation?.getElementsByTagName('p:defaultTextStyle')[0]);
+    }
+    const kind = !ph || ['dt', 'ftr', 'sldNum'].includes(ph.type) ? 'otherStyle' : /^(ctrT|t)itle$/.test(ph.type) ? 'titleStyle' : 'bodyStyle';
+    lists.push(master?.getElementsByTagName('p:' + kind)[0]);
+    return lists;
+  }
+  function levelStyles(paragraph, lists) {
+    const level = `lvl${Number(childOf(paragraph, 'pPr')?.getAttribute('lvl') ?? 0) + 1}pPr`;
+    return lists.map(list => childOf(list, level)).filter(Boolean);
+  }
+  const inheritedSize = styles => Number(styles.map(style => childOf(style, 'defRPr')?.getAttribute('sz')).find(Boolean) ?? 1800);
+
+  // LibreOffice draws raised or lowered text at 58% of its stated size.
+  const RAISED_SCALE = 0.58;
+  const LINE_HEIGHTS = { calibri: 1.2207, 'calibri light': 1.2207, cambria: 1.1724, arial: 1.149, 'times new roman': 1.149 };
+  function finishMath(slide, layout, master, presentation, bodyFont) {
+    const marked = [...slide.getElementsByTagName('a:rPr')].filter(props => props.hasAttribute('pdfize-math'));
+    const paragraphs = new Map();
+    for (const props of marked) {
+      const paragraph = props.parentNode.parentNode;
+      const styles = levelStyles(paragraph, inheritedLists(paragraph.parentNode, layout, master, presentation));
+      const size = Number(props.getAttribute('sz') ?? inheritedSize(styles));
+      const [scale, shift, gap, bar] = props.getAttribute('pdfize-math').split(' ').map(Number);
+      props.removeAttribute('pdfize-math');
+      if (shift || scale !== 1) {
+        props.setAttribute('sz', Math.round(size * scale / RAISED_SCALE));
+        props.setAttribute('baseline', Math.round((shift || 0.001) * RAISED_SCALE / scale * 100000));
+      }
+      // Wider spacing is applied after both hair spaces, tighter spacing only between them.
+      if (gap) props.setAttribute('spc', Math.round(gap * size / (gap > 0 ? 2 : 1)));
+      const info = paragraphs.get(paragraph) ?? { styles, size, raised: false, reach: 0 };
+      info.raised ||= shift !== 0;
+      if (!bar) info.reach = Math.max(info.reach, Math.abs(shift));
+      paragraphs.set(paragraph, info);
+    }
+    // PowerPoint keeps normal line spacing when a line has scripts; LibreOffice would widen it.
+    for (const [paragraph, { styles, size, raised, reach }] of paragraphs) {
+      if (!raised) continue;
+      let props = childOf(paragraph, 'pPr');
+      const spacing = [props, ...styles].map(style => childOf(style, 'lnSpc')).find(Boolean);
+      if (childOf(spacing, 'spcPts')) continue;
+      const percent = parsePercent(childOf(spacing, 'spcPct')?.getAttribute('val') ?? '100000');
+      if (!props) paragraph.prepend(props = slide.createElementNS(NS_A, 'a:pPr'));
+      childOf(props, 'lnSpc')?.remove();
+      const line = slide.createElementNS(NS_A, 'a:lnSpc');
+      const height = size * percent / 100000 * (LINE_HEIGHTS[bodyFont.toLowerCase()] ?? 1.2) * (reach >= 0.8 ? 2.2 : reach >= 0.6 ? 1.7 : reach >= 0.45 ? 1.35 : 1);
+      line.appendChild(slide.createElementNS(NS_A, 'a:spcPts')).setAttribute('val', Math.round(height));
+      props.prepend(line);
+    }
+    return marked.length > 0;
+  }
+  const parsePercent = value => value.endsWith('%') ? parseFloat(value) * 1000 : Number(value);
+
+  function applyStoredScale(slide, layout, master, presentation) {
+    let changed = false;
+    for (const fit of [...slide.getElementsByTagName('a:normAutofit')]) {
+      const body = fit.parentNode.parentNode;
+      const scale = (fit.getAttribute('fontScale') ?? 100000) / 100000;
+      const reduction = Number(fit.getAttribute('lnSpcReduction') ?? 0);
+      if (scale !== 1 || reduction) {
+        const lists = inheritedLists(body, layout, master, presentation);
+        for (const paragraph of childrenOf(body, 'p')) {
+          let props = childOf(paragraph, 'pPr');
+          const styles = levelStyles(paragraph, lists);
+          const inherited = inheritedSize(styles);
+          for (const run of paragraph.children) {
+            const end = run.localName === 'endParaRPr';
+            if (!end && !['r', 'br', 'fld'].includes(run.localName)) continue;
+            let runProps = end ? run : childOf(run, 'rPr');
+            if (!runProps) run.prepend(runProps = slide.createElementNS(NS_A, 'a:rPr'));
+            runProps.setAttribute('sz', Math.max(100, Math.round(Number(runProps.getAttribute('sz') ?? inherited) * scale)));
+          }
+          if (!reduction) continue;
+          const spacing = [props, ...styles].map(style => childOf(style, 'lnSpc')).find(Boolean);
+          if (childOf(spacing, 'spcPts')) continue; // Fixed spacing is not reduced.
+          const value = parsePercent(childOf(spacing, 'spcPct')?.getAttribute('val') ?? '100000');
+          if (!props) paragraph.prepend(props = slide.createElementNS(NS_A, 'a:pPr'));
+          childOf(props, 'lnSpc')?.remove();
+          const line = slide.createElementNS(NS_A, 'a:lnSpc');
+          line.appendChild(slide.createElementNS(NS_A, 'a:spcPct')).setAttribute('val', Math.max(1000, value - reduction));
+          props.prepend(line);
+        }
+      }
+      fit.replaceWith(slide.createElementNS(NS_A, 'a:noAutofit'));
+      changed = true;
+    }
+    return changed;
+  }
+
+  function repairShrunkText(entries) {
+    const cache = {};
+    const load = name => entries[name] && (cache[name] ??= parseXml(new TextDecoder().decode(entries[name])));
+    const related = (name, type) => {
+      const [, folder, part] = name.match(/^(.*)\/([^/]+)$/);
+      const rels = load(`${folder}/_rels/${part}.rels`);
+      const rel = rels && [...rels.getElementsByTagName('Relationship')].find(r => r.getAttribute('Type').endsWith('/' + type));
+      return rel && new URL(rel.getAttribute('Target'), `http://x/${folder}/`).pathname.slice(1);
+    };
+    const changed = [];
+    const bodyFont = load('ppt/theme/theme1.xml')?.getElementsByTagName('a:minorFont')[0]?.getElementsByTagName('a:latin')[0]?.getAttribute('typeface') ?? '';
+    // Slides first: they look up sizes in layouts and masters, which are only pinned afterwards.
+    for (const folder of ['slides', 'slideLayouts', 'slideMasters']) {
+      for (const name of Object.keys(entries).filter(n => n.startsWith(`ppt/${folder}/`) && /\/[^/]+\.xml$/.test(n))) {
+        if (!/normAutofit|pdfize-math/.test(new TextDecoder().decode(entries[name]))) continue;
+        const layoutName = folder === 'slides' ? related(name, 'slideLayout') : folder === 'slideLayouts' ? name : null;
+        const masterName = folder === 'slideMasters' ? name : layoutName && related(layoutName, 'slideMaster');
+        const xml = load(name);
+        const context = [layoutName && load(layoutName), masterName && load(masterName), load('ppt/presentation.xml')];
+        const math = finishMath(xml, ...context, bodyFont);
+        if (applyStoredScale(xml, ...context) || math) changed.push([name, xml]);
+      }
+    }
+    for (const [name, xml] of changed) {
+      const text = new XMLSerializer().serializeToString(xml).replace(/^<\?xml[^>]*\?>\s*/, '');
+      entries[name] = new TextEncoder().encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + text);
+    }
+    return changed.length > 0;
+  }
+
+  // Families bundled with this LibreOffice build, or replaced by a font of identical widths.
+  const AVAILABLE = new Set(['arial', 'helvetica', 'times new roman', 'courier new', 'arial narrow', 'calibri', 'cambria',
+    'liberation sans', 'liberation serif', 'liberation mono', 'liberation sans narrow', 'carlito', 'caladea', 'dejavu sans',
+    'dejavu serif', 'dejavu sans mono', 'noto sans', 'noto serif', 'noto sans kr', 'rubik', 'gentium basic',
+    'linux libertine g', 'linux biolinum g', 'opensymbol', 'symbol', 'wingdings', 'wingdings 2', 'wingdings 3', 'webdings']);
+
+  function fontsNamed(entries, extension) {
+    const decode = name => new TextDecoder().decode(entries[name]);
+    const names = new Set();
+    let text = '';
+    const parts = Object.keys(entries).filter(name => extension === 'pptx'
+      ? /^ppt\/slides\/[^/]+\.xml$/.test(name) : /^word\/(document|styles|header\d*|footer\d*)\.xml$/.test(name));
+    const pattern = extension === 'pptx' ? /<a:(?:latin|ea)\b[^>]*typeface="([^"]+)"/g : /<w:rFonts\b[^>]*>/g;
+    for (const part of parts) {
+      let xml = decode(part);
+      if (part === 'word/styles.xml') {
+        // Skip fonts of styles the document does not use.
+        const body = decode('word/document.xml');
+        xml = xml.replace(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>.*?<\/w:style>/gs, (style, id) =>
+          /^<w:style\b[^>]*w:default="1"/.test(style) || body.includes(`Style w:val="${id}"`) ? style : '');
+      }
+      text += xml;
+      for (const match of xml.matchAll(pattern)) {
+        const found = match[1] ? [match[1]] : [...match[0].matchAll(/w:(ascii|hAnsi|eastAsia)="([^"]+)"/g)].map(m => m[2]);
+        for (const name of found) if (!name.startsWith('+')) names.add(name);
+      }
+    }
+    const korean = /[\uac00-\ud7a3]/.test(text);
+    const theme = Object.keys(entries).filter(name => /^(ppt|word)\/theme\/theme1\.xml$/.test(name)).map(decode).join('');
+    if (theme && (extension === 'pptx' || /asciiTheme=|eastAsiaTheme=/.test(text))) {
+      for (const [, , body] of theme.matchAll(/<a:(major|minor)Font>(.*?)<\/a:\1Font>/gs)) {
+        const latin = body.match(/<a:latin\b[^>]*typeface="([^"]+)"/)?.[1];
+        const hangul = body.match(/<a:ea\b[^>]*typeface="([^"]+)"/)?.[1] ?? body.match(/script="Hang"[^>]*typeface="([^"]+)"/)?.[1];
+        if (latin) names.add(latin);
+        if (korean && hangul) names.add(hangul);
+      }
+    }
+    return [...names].map(name => parseXml(`<x>${name}</x>`).documentElement.textContent);
+  }
+
+  // ---- HWP ----
+
+  // LibreOffice cannot read HWP 5. rhwp lays the pages out as SVG, and LibreOffice turns a
+  // drawing with one SVG per page into a PDF, so page ranges and added fonts work as usual.
+  const RHWP = 'https://cdn.jsdelivr.net/npm/@rhwp/core@0.9.3/';
+  let rhwp;
+  async function loadRhwp() {
+    const context = document.createElement('canvas').getContext('2d');
+    globalThis.measureTextWidth = (font, text) => { // rhwp calls this global for fonts it has no widths for.
+      context.font = font;
+      return context.measureText(text).width;
+    };
+    const module = await import(RHWP + 'rhwp.js');
+    const url = RHWP + 'rhwp_bg.wasm';
+    const cache = await caches.open('pdfize-rhwp-0.9.3').catch(() => null);
+    let response = await cache?.match(url);
+    if (!response) {
+      response = await fetch(url);
+      if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
+      await cache?.put(url, response.clone()).catch(error => console.warn('Not cached:', url, error));
+    }
+    await module.default({ module_or_path: response });
+    return module;
+  }
+
+  // Floating tables on a page that belong to the body, not to a cell or header.
+  function floatingTables(hwp, page) {
+    return JSON.parse(hwp.getPageControlLayout(page)).controls.flatMap(control => {
+      if (control.type !== 'table' || control.headerFooter || control.wrap !== 'topAndBottom') return [];
+      const place = [control.secIdx, control.paraIdx, control.controlIdx];
+      let props;
+      try { props = JSON.parse(hwp.getTableProperties(...place)); } catch { return []; }
+      // A nested table's indexes can name some other table; its width (75 units per pixel) tells.
+      return Math.abs(props.tableWidth / 75 - control.w) < 2 && !props.treatAsChar ? [{ ...control, place, props }] : [];
+    });
+  }
+
+  // Hangul puts tables anchored to one paragraph side by side if they fit. rhwp stacks them,
+  // which can cover text. Returns the stacked tables, each with the place it should have.
+  function stackedTables(tables) {
+    const apart = (a, aSize, b, bSize) => a + aSize <= b || b + bSize <= a;
+    const stacked = [];
+    for (const table of tables) {
+      const { props, place } = table;
+      const earlier = tables.filter(other => other.place[0] === place[0] && other.place[1] === place[1] && other.place[2] < place[2]);
+      const first = earlier[0];
+      if (!first || ![table, ...earlier].every(({ props: p }) =>
+        p.vertRelTo === 'Para' && p.vertAlign === 'Top' && p.horzAlign === 'Left' && p.horzRelTo === props.horzRelTo)) continue;
+      if (!earlier.every(({ props: p }) => apart(p.horzOffset, p.tableWidth, props.horzOffset, props.tableWidth))) continue;
+      if (earlier.every(({ props: p }) => apart(p.vertOffset, p.tableHeight, props.vertOffset, props.tableHeight))) continue;
+      const y = first.y + (props.vertOffset - first.props.vertOffset) / 75;
+      if (table.y - y > 2) stacked.push({ table, y });
+    }
+    return stacked;
+  }
+
+  // Editing the table's position would make rhwp move or drop nearby text, so shift its shapes
+  // in the SVG instead: rhwp draws a table as one clipped group per cell, then the border lines.
+  function raiseTable(svg, { table, y }) {
+    const near = (a, b) => Math.abs(a - b) < 1.5;
+    const box = (element, names) => names.map(name => parseFloat(element.getAttribute(name)));
+    const inside = (x, top) => x > table.x - 1.5 && x < table.x + table.w + 1.5 && top > table.y - 1.5 && top < table.y + table.h + 1.5;
+    const clips = new Map([...svg.querySelectorAll('clipPath')].map(clip => [`url(#${clip.id})`, clip.querySelector('rect')]));
+    const cellBox = element => {
+      const clip = element?.localName === 'g' && element.getAttribute('clip-path')?.includes('#cell-clip') && clips.get(element.getAttribute('clip-path'));
+      return clip ? box(clip, ['x', 'y']) : null;
+    };
+    let next = [...svg.querySelectorAll('g[clip-path]')].find(element => {
+      const cell = cellBox(element);
+      return cell && near(cell[0], table.x) && near(cell[1], table.y);
+    });
+    const shapes = [];
+    for (; next && cellBox(next) && inside(...cellBox(next)); next = next.nextElementSibling) shapes.push(next);
+    for (; next?.localName === 'line' && inside(...box(next, ['x1', 'y1'])) && inside(...box(next, ['x2', 'y2'])); next = next.nextElementSibling) shapes.push(next);
+    if (!shapes.length) return; // The overlap warning still applies.
+    // Clip paths follow the transform.
+    for (const shape of shapes) shape.setAttribute('transform', `translate(0 ${y - table.y}) ${shape.getAttribute('transform') ?? ''}`.trim());
+    table.y = y;
+  }
+
+  const tablesOverlap = tables => tables.some((a, i) => tables.slice(i + 1).some(b =>
+    Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 4 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 4));
+
+  let overlaps = [];
+  async function hwpToDrawing(bytes) {
+    status('Loading the HWP reader…');
+    rhwp ??= loadRhwp().catch(error => { rhwp = null; throw error; });
+    const { HwpDocument } = await rhwp;
+    const { zipSync, strToU8 } = await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+    status('Reading the HWP file…');
+    const fonts = new Set(), files = {}, layouts = [], masters = [], pages = [];
+    const hwp = new HwpDocument(new Uint8Array(bytes));
+    try {
+      for (let i = 0; i < hwp.pageCount(); i++) {
+        const svg = parseXml(hwp.renderPageSvg(i));
+        const tables = floatingTables(hwp, i);
+        for (const move of stackedTables(tables)) raiseTable(svg, move);
+        if (tablesOverlap(tables)) overlaps.push(i + 1);
+        for (const element of svg.querySelectorAll('[font-family]')) {
+          // LibreOffice looks at the first family only, so put the best one it has there.
+          const families = element.getAttribute('font-family').split(',').map(name => name.trim().replace(/^(['"])(.*)\1$/, '$2'));
+          if (element.textContent.trim()) fonts.add(families[0]);
+          const usable = families.find(name => added.has(name.toLowerCase()) || AVAILABLE.has(name.toLowerCase()));
+          element.setAttribute('font-family', usable ?? 'Noto Sans KR');
+        }
+        const [width, height] = ['width', 'height'].map(side => `${(parseFloat(svg.documentElement.getAttribute(side)) * 25.4 / 96).toFixed(3)}mm`);
+        files[`Pictures/${i}.svg`] = strToU8(new XMLSerializer().serializeToString(svg));
+        layouts.push(`<style:page-layout style:name="L${i}"><style:page-layout-properties fo:page-width="${width}" fo:page-height="${height}" fo:margin="0mm" style:print-orientation="${parseFloat(width) > parseFloat(height) ? 'landscape' : 'portrait'}"/></style:page-layout>`);
+        masters.push(`<style:master-page style:name="M${i}" style:page-layout-name="L${i}"/>`);
+        pages.push(`<draw:page draw:name="p${i}" draw:master-page-name="M${i}"><draw:frame svg:x="0mm" svg:y="0mm" svg:width="${width}" svg:height="${height}"><draw:image xlink:href="Pictures/${i}.svg" xlink:type="simple"/></draw:frame></draw:page>`);
+      }
+    } finally {
+      hwp.free();
+    }
+    const oasis = 'urn:oasis:names:tc:opendocument:xmlns:', type = 'application/vnd.oasis.opendocument.graphics';
+    const root = (name, body) => strToU8(`<?xml version="1.0" encoding="UTF-8"?><office:${name} xmlns:office="${oasis}office:1.0" xmlns:style="${oasis}style:1.0" xmlns:draw="${oasis}drawing:1.0" xmlns:fo="${oasis}xsl-fo-compatible:1.0" xmlns:svg="${oasis}svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3">${body}</office:${name}>`);
+    const entry = (path, media) => `<manifest:file-entry manifest:full-path="${path}" manifest:media-type="${media}"/>`;
+    const drawing = zipSync({
+      mimetype: [strToU8(type), { level: 0 }], // ODF wants this first and uncompressed.
+      'styles.xml': root('document-styles', `<office:styles/><office:automatic-styles>${layouts.join('')}</office:automatic-styles><office:master-styles>${masters.join('')}</office:master-styles>`),
+      'content.xml': root('document-content', `<office:body><office:drawing>${pages.join('')}</office:drawing></office:body>`),
+      ...files,
+      'META-INF/manifest.xml': strToU8(`<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="${oasis}manifest:1.0" manifest:version="1.3">${entry('/', type)}${entry('content.xml', 'text/xml')}${entry('styles.xml', 'text/xml')}${Object.keys(files).map(path => entry(path, 'image/svg+xml')).join('')}</manifest:manifest>`)
+    }, { level: 1 });
+    return { bytes: drawing.buffer, extension: 'odg', fonts: [...fonts] };
+  }
+
+  async function prepare(bytes, extension) {
+    flattenedMath = false;
+    overlaps = [];
+    if (['hwp', 'hwpx'].includes(extension)) return hwpToDrawing(bytes);
+    if (!['pptx', 'docx'].includes(extension)) return { bytes, fonts: [] };
+    const { unzipSync, zipSync } = await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+    const entries = unzipSync(new Uint8Array(bytes));
+    const fonts = fontsNamed(entries, extension);
+    let edited = false;
+    // No free font copies Calibri Light, but Calibri's widths are far closer than the default.
+    if (!added.has('calibri light')) {
+      for (const name of Object.keys(entries).filter(name => /^(ppt|word)\/.*\.xml$/.test(name))) {
+        const xml = new TextDecoder().decode(entries[name]);
+        if (!xml.includes('"Calibri Light"')) continue;
+        entries[name] = new TextEncoder().encode(xml.replaceAll('"Calibri Light"', '"Calibri"'));
+        edited = true;
+      }
+    }
+    if (extension === 'docx') return { bytes: edited ? zipSync(entries, { level: 1 }).buffer : bytes, fonts };
+    let changed = edited;
+    if (Object.keys(entries).some(name => /^ppt\/slides\/[^/]+$/.test(name) && new TextDecoder().decode(entries[name]).includes('a14:m>'))) await loadMathFont();
+    for (const name of Object.keys(entries)) {
+      let updated = entries[name];
+      if (/^ppt\/media\/.*\.emf$/i.test(name)) {
+        updated = repairEmf(updated);
+      } else if (/^ppt\/(slides|slideLayouts|slideMasters|notesSlides)\/[^/]+\.xml$/.test(name)) {
+        const original = new TextDecoder().decode(updated);
+        const [, folder, part] = name.match(/^(.*)\/([^/]+)$/);
+        const rels = entries[`${folder}/_rels/${part}.rels`];
+        let xml = original;
+        if (rels && xml.includes('mc:AlternateContent')) {
+          const missing = missingTargets(new TextDecoder().decode(rels), folder, entries);
+          xml = restoreMathText(xml, missing);
+        }
+        xml = pinNoWrapBoxes(xml);
+        if (xml !== original) updated = new TextEncoder().encode(xml);
+      }
+      if (updated !== entries[name]) { entries[name] = updated; changed = true; }
+    }
+    if (repairShrunkText(entries)) changed = true;
+    if (!changed) return { bytes, fonts };
+    return { bytes: zipSync(entries, { level: 1 }).buffer, fonts };
+  }
+
+  // ---- Fonts added by the user ----
+
+  // Family names (English and localized) from a TrueType, OpenType or collection file.
+  function fontFamilies(buffer) {
+    const view = new DataView(buffer);
+    const tag = offset => String.fromCharCode(...new Uint8Array(buffer, offset, 4));
+    const starts = tag(0) === 'ttcf' ? Array.from({ length: view.getUint32(8) }, (_, i) => view.getUint32(12 + i * 4)) : [0];
+    const families = new Set();
+    for (const start of starts) {
+      for (let i = 0; i < view.getUint16(start + 4); i++) {
+        const record = start + 12 + i * 16;
+        if (tag(record) !== 'name') continue;
+        const table = view.getUint32(record + 8);
+        const strings = table + view.getUint16(table + 4);
+        for (let n = 0; n < view.getUint16(table + 2); n++) {
+          const entry = table + 6 + n * 12;
+          const platform = view.getUint16(entry);
+          if (![1, 16].includes(view.getUint16(entry + 6))) continue;
+          if (platform === 1 && view.getUint16(entry + 2) !== 0) continue; // Mac names: Roman only.
+          const text = new Uint8Array(buffer, strings + view.getUint16(entry + 10), view.getUint16(entry + 8));
+          families.add(new TextDecoder(platform === 1 ? 'macintosh' : 'utf-16be').decode(text));
+        }
+      }
+    }
+    if (!families.size) throw new Error('not a usable font');
+    return [...families];
+  }
+
+  let added = new Set();
+  async function refreshFonts() {
+    const cache = await caches.open('pdfize-fonts');
+    const labels = [];
+    added = new Set();
+    for (const request of await cache.keys()) {
+      const families = fontFamilies(await (await cache.match(request)).arrayBuffer());
+      families.forEach(name => added.add(name.toLowerCase()));
+      labels.push(decodeURIComponent(request.url.split('/').pop()));
+    }
+    $('font-list').textContent = labels.length ? 'Added: ' + labels.join(', ') : '';
+    $('clear-fonts').hidden = !labels.length;
+    if (!busy) { worker?.terminate(); worker = null; } // Fonts are read when LibreOffice starts.
+  }
+  function showSubstitutes(fonts) {
+    const missing = fonts.filter(name => !AVAILABLE.has(name.toLowerCase()) && !added.has(name.toLowerCase()));
+    const notes = [];
+    if (missing.length) notes.push(`Substituted fonts: ${missing.join(', ')}. Line breaks and spacing may differ from the original; add these under Fonts to match it.`);
+    if (flattenedMath) notes.push('A matrix or multi-line equation was put on one line.');
+    if (overlaps.length) notes.push(`Tables overlap on page ${overlaps.join(', ')}, so text may be hidden. Compare with the original.`);
+    $('substitutes').hidden = !notes.length;
+    $('substitutes').textContent = notes.join(' ');
+  }
+  $('fonts').addEventListener('change', async event => {
+    const cache = await caches.open('pdfize-fonts');
+    const rejected = [];
+    for (const font of event.target.files) {
+      const data = await font.arrayBuffer();
+      try { fontFamilies(data); } catch { rejected.push(font.name); continue; }
+      await cache.put('https://fonts.invalid/' + encodeURIComponent(font.name), new Response(data));
+    }
+    event.target.value = '';
+    await refreshFonts();
+    if (rejected.length) status('Not a usable font: ' + rejected.join(', '), true);
+  });
+  $('clear-fonts').addEventListener('click', async () => { await caches.delete('pdfize-fonts'); await refreshFonts(); });
+  if ('caches' in window) refreshFonts().catch(console.error);
+
+  $('file').addEventListener('change', event => choose(event.target.files[0]));
+  const drop = document.querySelector('.drop');
+  for (const type of ['dragover', 'dragleave', 'drop']) addEventListener(type, event => {
+    event.preventDefault();
+    drop.classList.toggle('over', type === 'dragover');
+    if (type === 'drop') choose(event.dataTransfer.files[0]);
+  });
+  $('share').addEventListener('click', () => navigator.share({ files: [pdfFile] }).catch(() => {}));
+  $('convert').addEventListener('click', async () => {
+    const pages = $('pages').value.replace(/\s/g, '');
+    if (pages && (!PAGES.test(pages) || pages.split(',').some(p => { const [a, b] = p.split('-').map(Number); return b < a; })))
+      return status('Pages must look like 1,3,5-8.', true);
+    busy = true;
+    $('convert').disabled = true;
+    $('result').hidden = true;
+    $('progress').hidden = false;
+    $('progress').removeAttribute('value');
+    status('Preparing…');
+    if (!await isolated) return fail('This browser cannot run the converter here (cross-origin isolation is unavailable).');
+    let bytes = await file.arrayBuffer();
+    // LibreOffice would import a damaged file as plain text, so check for ZIP or OLE signatures.
+    const signature = new DataView(bytes).byteLength > 8 ? new DataView(bytes).getUint32(0) : 0;
+    if (signature !== 0x504b0304 && signature !== 0xd0cf11e0) {
+      status('This is not a valid Word, PowerPoint or HWP 5 file.', true);
+      return finish();
+    }
+    let extension = file.name.match(TYPES)[1].toLowerCase();
+    try {
+      const prepared = await prepare(bytes, extension);
+      bytes = prepared.bytes;
+      extension = prepared.extension ?? extension;
+      showSubstitutes(prepared.fonts);
+    } catch (error) {
+      console.error(error);
+      return fail('Could not read the file. ' + (error?.message ?? error));
+    }
+    worker ??= startWorker();
+    worker.postMessage({ bytes, extension, pages }, [bytes]);
+  });
+</script>
+</html>
