@@ -28,7 +28,7 @@
   button, a, label, [type=radio], [type=checkbox] { cursor: pointer; }
   a { color: var(--tint); text-decoration: none; }
   svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  :is(button, a, .switch, .pill, .segments label):is(:focus-visible, :has(:focus-visible)) { outline: 3px solid var(--blue); outline-offset: 2px; }
+  :is(button, a, .switch, .pill, .segments label, label.row):is(:focus-visible, :has(:focus-visible)) { outline: 3px solid var(--blue); outline-offset: 2px; }
 
   main { max-width: 480px; margin: 0 auto; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -51,6 +51,11 @@
   .warn { color: var(--orange); }
 
   #message { padding: 15px 16px; min-height: 112px; max-height: 40vh; }
+  #shots { display: flex; gap: 12px; padding: 4px 16px 16px; overflow-x: auto; }
+  #shots button { position: relative; flex: none; }
+  #shots img { display: block; width: 64px; height: 84px; border-radius: 12px; object-fit: cover; }
+  #shots svg { position: absolute; top: 4px; right: 4px; padding: 5px; border-radius: 50%; background: #0009; color: white; stroke-width: 3; }
+  #shot-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
   #drafts { margin-top: 28px; }
   #ask { display: block; width: 100%; height: 52px; margin-top: 12px; border-radius: 26px; background: var(--blue); color: white; font-weight: 600; }
   #ask:disabled { opacity: .5; }
@@ -112,6 +117,8 @@
   </header>
   <div class="card" style="margin-top: 12px">
     <textarea id="message" rows="4" placeholder="Message" aria-label="Message"></textarea>
+    <div id="shots" hidden></div>
+    <label class="row action" id="add-shot" hidden><span>Add Screenshot</span><input type="file" id="shot-file" accept="image/*" multiple></label>
     <button class="row action" id="paste"><span>Paste</span></button>
     <button class="row action" id="clear" hidden><span>Clear</span></button>
   </div>
@@ -300,6 +307,7 @@
   const $ = id => document.getElementById(id);
   const service = { url: '', key: '' };
   let drafts = [];
+  let shots = []; // screenshots to read, as { pieces, thumb }; never stored
   let current = null; // the draft open in the editor
   let edit = null; // its unsaved values
   let before = '';
@@ -395,11 +403,24 @@
     add.append(element('span', '', 'New Draft'));
     add.addEventListener('click', () => openEditor(null));
     $('drafts').replaceChildren(...rows, add);
-    const empty = !$('message').value.trim() && !drafts.length;
+    const message = $('message').value.trim();
+    const empty = !message && !drafts.length && !shots.length;
+    $('shots').replaceChildren(...shots.map(shot => {
+      const remove = element('button', '');
+      const image = new Image();
+      image.src = shot.thumb;
+      image.alt = '';
+      remove.setAttribute('aria-label', 'Remove Screenshot');
+      remove.append(image, icon('x'));
+      remove.addEventListener('click', () => { shots = shots.filter(s => s !== shot); render(); });
+      return remove;
+    }));
+    $('shots').hidden = !shots.length;
+    $('add-shot').hidden = !(service.url && service.key);
     $('clear').hidden = empty;
     $('paste').hidden = !empty;
     $('ask').hidden = !(service.url && service.key);
-    $('ask').disabled = !$('message').value.trim();
+    $('ask').disabled = !message && !shots.length;
   }
 
   const FIELDS = { title: 'title', date: 'date', time: 'time', 'end-date': 'endDate', 'end-time': 'endTime', place: 'place', notes: 'notes' };
@@ -478,9 +499,20 @@
     drafts = [...sent, ...found.map(d => ({ ...d, source: source(d) })).filter(d => !sent.some(s => s.source === d.source))];
   }
 
+  // KakaoTalk shows the date between days. Below it, "tomorrow" is the day after that date.
+  function parseChat(message, now) {
+    const [first, ...days] = message.split(/^\s*(?=\d{4}년 \d{1,2}월 \d{1,2}일 [일월화수목금토]요일\s*$)/m);
+    return [...parse(first, now), ...days.flatMap(day => {
+      const [line, ...rest] = day.split('\n');
+      const [y, m, d] = line.match(/\d+/g).map(Number);
+      const date = new Date(y, m - 1, d);
+      return parse(rest.join('\n'), date < now ? date : now);
+    })];
+  }
+
   function read() {
     const message = $('message').value;
-    replaceDrafts(parse(message, new Date()).map(d => ({ ...d, place: '', notes: message.trim() })));
+    replaceDrafts(parseChat(message, new Date()).map(d => ({ ...d, place: '', notes: message.trim() })));
     $('status').textContent = '';
     render();
     store();
@@ -492,22 +524,61 @@
     return date && dates.length && !dates.includes(date) ? `${dates.map(showDate).join(' or ')}?` : '';
   }
 
+  const MAX_SHOTS = 4;
+
+  // Small text is read better in pieces, so cut tall screenshots with some overlap.
+  // Drawing them again also drops metadata such as the location.
+  async function readShot(file) {
+    const image = await createImageBitmap(file);
+    const width = Math.min(image.width, 1170);
+    const scale = width / image.width;
+    const height = image.height * scale;
+    const tall = width * 1.2;
+    const count = height <= tall * 1.1 ? 1 : Math.ceil((height - width * .15) / (tall - width * .15));
+    const size = count === 1 ? height : tall;
+    const canvas = document.createElement('canvas');
+    const draw = (w, h, top, zoom) => {
+      canvas.width = Math.round(w);
+      canvas.height = Math.round(h);
+      canvas.getContext('2d').drawImage(image, 0, -top, image.width * zoom, image.height * zoom);
+      return canvas.toDataURL('image/jpeg', .85);
+    };
+    const pieces = Array.from({ length: count }, (_, i) => draw(width, size, count === 1 ? 0 : i * (height - size) / (count - 1), scale));
+    const small = 192 / image.width;
+    return { pieces, thumb: draw(192, Math.min(252, image.height * small), 0, small) };
+  }
+
+  async function addShots(files) {
+    $('status').textContent = '';
+    for (const file of files) {
+      if (shots.length === MAX_SHOTS) { $('status').textContent = `Up to ${MAX_SHOTS} screenshots`; break; }
+      try {
+        const shot = await readShot(file);
+        if ([...shots, shot].flatMap(s => s.pieces).length > 10) { $('status').textContent = 'Screenshot too long'; break; }
+        shots = [...shots, shot];
+      } catch { $('status').textContent = 'Can’t open image'; }
+    }
+    render();
+  }
+
   async function askAI() {
-    const message = $('message').value.trim();
+    let message = $('message').value.trim();
+    const sent = shots;
     const now = new Date();
     $('ask').disabled = true;
     $('ask').textContent = 'Reading…';
     $('status').textContent = '';
     let problem = '';
     let items = [];
+    let result;
     try {
       const response = await fetch(`${service.url}/drafts`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${service.key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, now: `${iso(now)}T${clock(now)}` }),
-        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({ message, images: sent.map(s => s.pieces), now: `${iso(now)}T${clock(now)}` }),
+        signal: AbortSignal.timeout(60000),
       });
-      const result = await response.json();
+      result = await response.json();
       if (response.ok && Array.isArray(result.items)) items = result.items;
       else problem = result.error || 'Can’t connect';
     } catch {
@@ -516,21 +587,39 @@
     $('ask').textContent = 'Read with AI';
     $('ask').disabled = false;
     // An answer for a message that has since been edited is out of date.
-    if ($('message').value.trim() !== message) return;
+    if ($('message').value.trim() !== message || shots !== sent) return;
     if (problem) { $('status').textContent = problem; return; }
-    const byRules = parse(message, now);
+    if (sent.length) {
+      // Show what was read, so it can be checked.
+      message = result.text;
+      $('message').value = message;
+      shots = [];
+    }
+    const byRules = parseChat(message, now);
     replaceDrafts(items.map(d => ({ ...d, notes: message, check: dateCheck(d.date, byRules) })));
-    $('status').textContent = items.length ? '' : 'No events or reminders';
+    $('status').textContent = items.length ? '' : sent.length && !message ? 'No text found' : 'No events or reminders';
     render();
     store();
   }
 
   $('message').addEventListener('input', read);
   $('ask').addEventListener('click', askAI);
-  $('clear').addEventListener('click', () => { $('message').value = ''; drafts = []; read(); });
+  $('clear').addEventListener('click', () => { $('message').value = ''; drafts = []; shots = []; read(); });
+  $('shot-file').addEventListener('change', async () => { await addShots([...$('shot-file').files]); $('shot-file').value = ''; });
+  $('message').addEventListener('paste', event => {
+    const images = [...event.clipboardData.files].filter(file => file.type.startsWith('image/'));
+    if (!images.length || $('add-shot').hidden) return;
+    event.preventDefault();
+    addShots(images);
+  });
   $('paste').addEventListener('click', async () => {
-    try { $('message').value = await navigator.clipboard.readText(); read(); }
-    catch { $('message').focus(); }
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const image = item.types.find(type => type.startsWith('image/'));
+        if (image && !$('add-shot').hidden) await addShots([await item.getType(image)]);
+        else if (item.types.includes('text/plain')) { $('message').value = await (await item.getType('text/plain')).text(); read(); }
+      }
+    } catch { $('message').focus(); }
   });
 
   for (const [id, key] of Object.entries(FIELDS)) $(id).addEventListener('input', () => change(key, $(id).value));

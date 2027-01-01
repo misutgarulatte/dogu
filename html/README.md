@@ -20,6 +20,8 @@ Link: <https://misutgarulatte.github.io/dogu/html/pdfize.html>.
 
 Turns a Korean chat message such as `다음주 월욜 11시에 다 같이 회의해요` into a draft event or reminder. Check the draft, then save it to Apple Calendar or Reminders. Dates are read by plain rules on the device. "Read with AI" is optional: it sends the message to your own [chat-to-calendar service](../cloudflare/chat-to-calendar/README.md) for better titles and to understand a whole conversation. Enter its URL and key in Settings (•••).
 
+With the service set up, you can also add or paste up to four screenshots of a chat. They are sent only when you tap "Read with AI", and never saved. The text it reads replaces them in the message box, so you can check it. If the chat shows a date line such as `2026년 12월 31일 목요일`, `내일` counts from that date.
+
 A time without 오전 or 오후 means evening from 1시 to 8시, and morning from 9시. A reminder without a time is set to 09:00, or in an hour if it is for today.
 
 Link: <https://misutgarulatte.github.io/dogu/html/chat-to-calendar.html>.
