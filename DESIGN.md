@@ -187,6 +187,10 @@ A visible label with a transparent native input on top. This keeps the system pi
 
 Always include the weekday. Format with `toLocaleDateString(undefined, …)` so it follows the person's language. Moving a start moves its end too.
 
+### Picture thumbnails
+
+Pictures waiting to be used sit in the card they belong to, 64 × 84px with a 12px radius, in a row that scrolls sideways. The whole thumbnail is the remove button, marked with a small ✕. Add pictures from a tinted row: a `<label class="row action">` around a visually hidden `<input type="file" accept="image/*">`.
+
 ## iPhone Safari
 
 - Add `viewport-fit=cover` to the viewport and pad with `env(safe-area-inset-*)`.
