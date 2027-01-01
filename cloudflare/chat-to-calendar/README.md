@@ -1,6 +1,6 @@
 # chat-to-calendar
 
-Reads Korean chat messages with Workers AI and returns draft events and tasks, for the [chat-to-calendar page](../../html/README.md#chat-to-calendarhtml).
+Reads Korean chat messages and screenshots with Workers AI and returns draft events and tasks, for the [chat-to-calendar page](../../html/README.md#chat-to-calendarhtml).
 
 - Requests need a key, so strangers cannot use up the daily free quota.
 - Messages go to Gemma 4 26B on Cloudflare. The service stores and logs nothing.
@@ -17,7 +17,9 @@ curl https://chat-to-calendar.<subdomain>.workers.dev/drafts \
   -d '{"message":"다음주 월욜 11시에 다 같이 회의해요","now":"2026-12-31T14:00"}'
 ```
 
-It returns `items`, each with `kind` (`event` or `task`), `title`, `date`, `end`, `time`, `endTime` and `place`. Unknown values are empty. Errors return `error` instead.
+To send screenshots, add `images`: a list with, for each screenshot, a list of its pieces from top to bottom as `data:image/jpeg;base64,…` URLs. PNG and WebP work too. The model reads small text better when a tall screenshot is cut into overlapping pieces, about as tall as they are wide. `message` is then optional.
+
+It returns `text`, the message together with what it read in the screenshots, and `items`, each with `kind` (`event` or `task`), `title`, `date`, `end`, `time`, `endTime` and `place`. Unknown values are empty. Errors return `error` instead.
 
 ## Develop
 

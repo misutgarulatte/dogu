@@ -12,8 +12,7 @@ export interface Draft {
 
 /** Reads the model's answer, dropping any value that is not usable. Throws if it is not JSON. */
 export function parseDrafts(answer: string): Draft[] {
-  const json = answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1);
-  const { items } = JSON.parse(json) as { items?: unknown };
+  const { items } = readJson(answer) as { items?: unknown };
   if (!Array.isArray(items)) throw new Error("The answer has no items");
   return items.slice(0, 10).flatMap((item: Record<string, unknown> | null) => {
     const title = text(item?.title, 200);
@@ -30,6 +29,24 @@ export function parseDrafts(answer: string): Draft[] {
       place: text(item.place, 200),
     };
   });
+}
+
+/** Writes out what the model read in a screenshot, one message per line. Throws if it is not JSON. */
+export function parseTranscript(answer: string): string {
+  const { lines } = readJson(answer) as { lines?: unknown };
+  if (!Array.isArray(lines)) throw new Error("The answer has no lines");
+  return lines
+    .map((line: Record<string, unknown> | null) => {
+      const name = line?.kind === "message" ? text(line.name, 100) : "";
+      const content = text(line?.text, 8000);
+      return name && content ? `${name}: ${content}` : content;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function readJson(answer: string): unknown {
+  return JSON.parse(answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1));
 }
 
 function text(value: unknown, max: number): string {

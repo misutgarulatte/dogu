@@ -42,6 +42,7 @@ describe("drafts", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe(PAGE);
     expect(await response.json()).toEqual({
+      text: message.message,
       items: [
         {
           kind: "event",
@@ -55,6 +56,23 @@ describe("drafts", () => {
       ],
     });
     expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("sends screenshots to the model and returns the text it read", async () => {
+    const image = "data:image/jpeg;base64,AAAA";
+    const run = reply(JSON.stringify({ items: [item] }));
+    const lines = [
+      { kind: "date", name: null, text: "2026년 12월 31일 목요일" },
+      { kind: "message", name: "민수", text: "담주 월욜 11시 회의" },
+    ];
+    run.mockResolvedValueOnce({ choices: [{ message: { content: JSON.stringify({ lines }) } }] });
+    const response = await send({ images: [[image]], now: message.now }, { run });
+    expect(await response.json()).toMatchObject({
+      text: "2026년 12월 31일 목요일\n민수: 담주 월욜 11시 회의",
+      items: [{ title: "팀 회의" }],
+    });
+    expect(JSON.stringify(run.mock.calls[0]?.[1])).toContain(image);
+    expect(JSON.stringify(run.mock.calls[1]?.[1])).toContain("민수: 담주 월욜 11시 회의");
   });
 
   it("drops impossible dates and times, and items without a title", async () => {
@@ -86,6 +104,11 @@ describe("requests", () => {
     expect((await send({ ...message, message: " " })).status).toBe(400);
     expect((await send({ ...message, now: "2026-13-41T14:00" })).status).toBe(400);
     expect((await send({ ...message, message: "가".repeat(8001) })).status).toBe(413);
+    const image = "data:image/png;base64,AAAA";
+    for (const images of [[["https://example.com/a.png"]], [[]], [image], image]) {
+      expect((await send({ ...message, images })).status).toBe(400);
+    }
+    expect((await send({ ...message, images: Array(11).fill([image]) })).status).toBe(413);
     expect((await send(null, { method: "GET" })).status).toBe(405);
     expect((await send(null, { path: "/" })).status).toBe(404);
   });
@@ -101,4 +124,11 @@ describe("requests", () => {
 it("writes out the right weeks, also on a Sunday", () => {
   expect(systemPrompt("2026-12-31T14:00")).toContain("다음주(담주): 월 2027-01-04");
   expect(systemPrompt("2027-01-03T14:00")).toContain("이번주: 월 2026-12-28");
+});
+
+it("counts from the date shown in an older chat", () => {
+  const chat = "2026년 12월 30일 수요일\n민수: 내일 봐\n2026년 12월 31일 목요일\n민수: 내일 5시";
+  const prompt = systemPrompt("2027-01-03T14:00", chat);
+  expect(prompt).toContain("지금: 2026-12-31 (목). 내일 = 2027-01-01");
+  expect(prompt).toContain("2026-12-30 날짜 줄 아래 메시지에서는 내일 = 2026-12-31");
 });
